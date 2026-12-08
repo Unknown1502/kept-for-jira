@@ -1,0 +1,31 @@
+# Dependencies and build output
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+*.tgz
+
+# Forge local state (app/environment bindings live in the developer console, not git)
+.forge/
+
+# Local-only working files — intentionally NEVER pushed
+TEAM.md
+.aqg/
+
+# Research material supplied by the product owner (not part of the app)
+*.pdf
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json

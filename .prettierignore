@@ -1,0 +1,8 @@
+node_modules
+dist
+coverage
+.forge
+.aqg
+package-lock.json
+*.pdf
+KEPT_Development_Master_Prompt.md

@@ -1,0 +1,40 @@
+{
+  "name": "kept",
+  "version": "0.1.0",
+  "description": "Kept — every promise to a customer, tracked against the work that keeps it. An Atlassian Forge app for Jira and Jira Service Management.",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "check:runtime": "node scripts/check-runtime.mjs",
+    "forge:lint": "forge lint",
+    "verify": "npm run format:check && npm run lint && npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@forge/events": "3.0.12",
+    "@forge/sql": "4.0.12"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@forge/cli": "16.1.0",
+    "@types/node": "22.20.7",
+    "@vitest/coverage-v8": "5.1.2",
+    "eslint": "10.16.0",
+    "eslint-config-prettier": "10.1.9",
+    "prettier": "3.10.2",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "5.1.2",
+    "yaml": "2.9.1"
+  }
+}

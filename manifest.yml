@@ -1,0 +1,29 @@
+modules:
+  sql:
+    - key: main
+      engine: mysql
+  consumer:
+    - key: schema-migration-consumer
+      queue: schema-migration-queue
+      function: migration-run
+  trigger:
+    - key: lifecycle-trigger
+      function: migration-enqueue
+      events:
+        - avi:forge:installed:app
+        - avi:forge:upgraded:app
+  scheduledTrigger:
+    - key: daily-reconciliation-trigger
+      function: daily-reconciliation
+      interval: day
+  function:
+    - key: migration-run
+      handler: functions/consumers/migration-consumer.runMigration
+      timeoutSeconds: 900
+    - key: migration-enqueue
+      handler: functions/triggers/lifecycle-trigger.enqueueMigration
+    - key: daily-reconciliation
+      handler: functions/scheduled/daily-reconciliation.dailyReconciliation
+app:
+  runtime:
+    name: nodejs24.x

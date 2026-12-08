@@ -1,0 +1,50 @@
+# Kept — product specification
+
+The canonical, full specification is [`KEPT_Development_Master_Prompt.md`](../KEPT_Development_Master_Prompt.md).
+This page records what is **decided and built** versus **planned**, so the two cannot drift silently.
+"Kept" is a provisional name pending Marketplace name availability.
+
+## What Kept is
+
+A customer-commitment ledger for B2B teams on Jira and Jira Service Management. Each material promise
+(customer, outcome, due date, ARR, consequence, owner, source reference, linked Jira work) is a
+first-class record, continuously evaluated against Jira delivery facts, and confirmed by the customer
+through a JSM request. Jira `Done` is **not** fulfilment: a commitment is _Fulfilled_ only after
+customer confirmation, or an explicitly governed alternative with a recorded reason.
+
+## Ownership of truth
+
+| Fact                                                    | Owner                                                 |
+| ------------------------------------------------------- | ----------------------------------------------------- |
+| Promise, due date, ARR, consequence, owner, history     | Kept (Forge SQL)                                      |
+| Issue status, due dates, versions, sprints, resolutions | Jira (re-read at evaluation time)                     |
+| Customer identity, acceptance request and decision      | JSM (mirrored to Kept + audit log)                    |
+| JQL index values                                        | Derived, rebuildable projection — never authoritative |
+
+## Boundaries (non-negotiable)
+
+No LLM dependency in the core, no CRM sync, no external email, no external backend/database, no
+outbound non-Atlassian calls, no multi-currency accounting, no Marketplace billing. Rovo/MCP is a
+secondary integration: the product must be fully useful with it disabled.
+
+## Status vocabulary
+
+Lifecycle: `DRAFT`, `ACTIVE`, `DELIVERED_PENDING_ACCEPTANCE`, `FULFILLED`, `WAIVED`.
+Risk: `ON_TRACK`, `WATCH`, `AT_RISK`, `BREACHED`, `UNPLANNED`, `UNKNOWN` (never green), `DELIVERED`.
+
+## Metrics (definitions)
+
+- **On-time fulfilment rate** — commitments fulfilled by their contractual due date ÷ all commitments that fell due.
+- **Warning lead time** — days from the first `AT_RISK` evaluation to the due date.
+- **ARR exposed** — sum of ARR of open commitments in `AT_RISK` or `BREACHED` (one function, `computeExposure`, used by every surface; synthetic demo data excluded by default).
+- **Unplanned promises** — commitments with no primary linked work and due within 90 days.
+- **Customer acceptance cycle time** — delivery detected → customer decision.
+
+## Validation hypotheses (not facts)
+
+Prevalence of the problem and willingness to pay were **not verified** by the research; they are
+hypotheses to test with design partners.
+
+## Build status
+
+See [IMPLEMENTATION_CHECKLIST.md](IMPLEMENTATION_CHECKLIST.md).
