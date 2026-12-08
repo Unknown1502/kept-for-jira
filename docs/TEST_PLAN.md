@@ -1,17 +1,17 @@
 # Test plan
 
-| Level | Tooling | Scope | Status |
-|---|---|---|---|
-| Unit (domain) | Vitest | Dates/time zones/DST, money, hashing, validators, lifecycle table, forecast pieces, exposure | Built — 14 files / 290 tests |
-| Mutation spot-checks | manual mutate-and-rerun | 11 targeted mutations of boundary logic (BREACHED/UNPLANNED edges, percentile rank, slack margin, …) all caught | Done once, not automated |
-| Static DDL contract | Vitest | Seven tables, order, no AUTO_INCREMENT/FK/destructive DDL, unique acceptance keys | Built |
-| Migration runner | Vitest + fake mirroring SDK semantics | Idempotent re-run, retry-then-succeed, deadline then throw | Built |
-| Manifest contract | Vitest + `yaml` | Runtime, no egress, handlers exist and export, wiring, queue name parity, limits | Built |
-| Offline manifest schema | `@forge/manifest` `validate()` | Whole manifest against the CLI's schema | Passed 2026-12-08 (placeholder app id); not in CI yet |
-| Real DB migration | Forge SQL / TiDB | Create seven tables, re-run, concurrent run | **BLOCKED** — no Docker daemon / Forge site |
-| `forge lint` | Forge CLI | Real lint | **BLOCKED** — needs `forge register` + login |
-| Integration (Jira/JSM) | real site | Events, indexing latency, portal access | **BLOCKED** — needs provisioned site |
-| UI / a11y | Slice 2+ | | NOT STARTED |
+| Level                   | Tooling                               | Scope                                                                                                           | Status                                                |
+| ----------------------- | ------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Unit (domain)           | Vitest                                | Dates/time zones/DST, money, hashing, validators, lifecycle table, forecast pieces, exposure                    | Built — 14 files / 290 tests                          |
+| Mutation spot-checks    | manual mutate-and-rerun               | 11 targeted mutations of boundary logic (BREACHED/UNPLANNED edges, percentile rank, slack margin, …) all caught | Done once, not automated                              |
+| Static DDL contract     | Vitest                                | Seven tables, order, no AUTO_INCREMENT/FK/destructive DDL, unique acceptance keys                               | Built                                                 |
+| Migration runner        | Vitest + fake mirroring SDK semantics | Idempotent re-run, retry-then-succeed, deadline then throw                                                      | Built                                                 |
+| Manifest contract       | Vitest + `yaml`                       | Runtime, no egress, handlers exist and export, wiring, queue name parity, limits                                | Built                                                 |
+| Offline manifest schema | `@forge/manifest` `validate()`        | Whole manifest against the CLI's schema                                                                         | Passed 2026-12-08 (placeholder app id); not in CI yet |
+| Real DB migration       | Forge SQL / TiDB                      | Create seven tables, re-run, concurrent run                                                                     | **BLOCKED** — no Docker daemon / Forge site           |
+| `forge lint`            | Forge CLI                             | Real lint                                                                                                       | **BLOCKED** — needs `forge register` + login          |
+| Integration (Jira/JSM)  | real site                             | Events, indexing latency, portal access                                                                         | **BLOCKED** — needs provisioned site                  |
+| UI / a11y               | Slice 2+                              |                                                                                                                 | NOT STARTED                                           |
 
 ## Coverage gate
 

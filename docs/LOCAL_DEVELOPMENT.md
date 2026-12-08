@@ -30,4 +30,5 @@ directory containing `manifest.yml` with a placeholder `app.id`. This is a subst
 `TEAM.md` (task tracking) and `.aqg/` (engineering-gate ledgers) are git-ignored.
 
 ## Known issue: run tests from PowerShell/cmd
+
 On the reference Windows/OneDrive machine, Vitest failed intermittently when launched from Git Bash. See TEST_PLAN.md (Known environment issue).
