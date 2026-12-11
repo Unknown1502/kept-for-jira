@@ -16,10 +16,20 @@ const EXPECTED_TABLES = [
 
 describe('migration definitions (static DDL contract)', () => {
   it('create exactly the seven product tables, in order', () => {
-    const tables = MIGRATIONS.map(
+    const tables = MIGRATIONS.filter((m) => m.statement.startsWith('CREATE')).map(
       (m) => /^CREATE TABLE IF NOT EXISTS (\w+) \(/.exec(m.statement)?.[1],
     );
     expect(tables).toEqual(EXPECTED_TABLES);
+  });
+
+  it('only extend tables with additive, idempotent ADD COLUMN IF NOT EXISTS (never destructive)', () => {
+    const others = MIGRATIONS.filter((m) => !m.statement.startsWith('CREATE'));
+    expect(others.map((m) => m.name)).toEqual(['v008_add_commitment_pending_audit']);
+    for (const m of others) {
+      expect(m.statement).toMatch(
+        /^ALTER TABLE \w+ ADD COLUMN IF NOT EXISTS \w+ [A-Z0-9()]+ NULL$/,
+      );
+    }
   });
 
   it('use unique, ordered, versioned names', () => {
@@ -39,12 +49,14 @@ describe('migration definitions (static DDL contract)', () => {
     for (const m of MIGRATIONS) {
       expect(m.statement).not.toMatch(/AUTO_INCREMENT/i);
       expect(m.statement).not.toMatch(/FOREIGN KEY|REFERENCES/i);
-      expect(m.statement).not.toMatch(/\bDROP\b|\bTRUNCATE\b|\bALTER\b/i);
+      expect(m.statement).not.toMatch(/\bDROP\b|\bTRUNCATE\b|\bRENAME\b|\bMODIFY\b|\bCHANGE\b/i);
     }
   });
 
   it('declares a primary key on every table', () => {
-    for (const m of MIGRATIONS) expect(m.statement).toMatch(/PRIMARY KEY/);
+    for (const m of MIGRATIONS.filter((x) => x.statement.startsWith('CREATE'))) {
+      expect(m.statement).toMatch(/PRIMARY KEY/);
+    }
   });
 
   it('enforces the one-acceptance-per-delivery-cycle and unique-request invariants in the schema', () => {
@@ -97,7 +109,7 @@ describe('runMigrations', () => {
     const runner = new FakeRunner();
     const applied = await runMigrations(runner, fast);
     expect(applied).toEqual(MIGRATIONS.map((m) => m.name));
-    expect(runner.queued.size).toBe(7);
+    expect(runner.queued.size).toBe(MIGRATIONS.length);
   });
 
   it('is idempotent: a second run (same singleton) applies nothing and does not duplicate the queue', async () => {
@@ -105,14 +117,14 @@ describe('runMigrations', () => {
     await runMigrations(runner, fast);
     const second = await runMigrations(runner, fast);
     expect(second).toEqual([]);
-    expect(runner.queued.size).toBe(7);
+    expect(runner.queued.size).toBe(MIGRATIONS.length);
   });
 
   it('retries transient failures and then succeeds', async () => {
     const runner = new FakeRunner([new Error('timeout'), new Error('timeout')]);
     const applied = await runMigrations(runner, fast);
     expect(runner.runCalls).toBe(3);
-    expect(applied).toHaveLength(7);
+    expect(applied).toHaveLength(MIGRATIONS.length);
   });
 
   it('throws the last error once the deadline is exhausted so the async event is redelivered', async () => {

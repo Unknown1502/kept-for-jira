@@ -10,11 +10,13 @@ import type { ExposureSummary } from '../domain/forecast/exposure';
 import type { EvaluationStatus } from '../domain/forecast/forecast.types';
 import { conflict, notFound, validationError } from '../domain/shared/domain-error';
 import { parseDateOnly } from '../domain/shared/dates';
+import { deterministicUuid } from '../domain/shared/ids';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
-import type { AuditEvent } from '../domain/audit/audit-event';
 import type { Caller, CommitmentFilter, CommitmentLink, Deps, PageRequest, SortKey } from './ports';
-import { appendAudit, isEditor, requireEditor } from './support';
+import { loadAuditEntries } from './audit-history';
+import type { AuditEntry } from './audit-history';
+import { appendAudit, isEditor, persistChange, requireEditor } from './support';
 import { toView } from './views';
 import type { CommitmentView, EditorCommitmentView } from './views';
 
@@ -62,19 +64,21 @@ export async function createCommitment(
   });
   if (!created.ok) return created;
 
-  await deps.commitments.insert(created.value);
-  await appendAudit(deps, {
-    commitmentId: created.value.id,
-    type: 'COMMITMENT_CREATED',
-    actor: caller.accountId,
-    before: null,
-    after: {
-      customerName: created.value.customerName,
-      title: created.value.title,
-      dueDate: created.value.dueDate,
-      arr: created.value.arr,
+  await persistChange(deps, {
+    commitment: created.value,
+    expectedRowVersion: null,
+    audit: {
+      type: 'COMMITMENT_CREATED',
+      actor: caller.accountId,
+      before: null,
+      after: {
+        customerName: created.value.customerName,
+        title: created.value.title,
+        dueDate: created.value.dueDate,
+        arr: created.value.arr,
+      },
+      correlationId: deps.ids(),
     },
-    correlationId: deps.ids(),
   });
   return ok(toView(created.value, null, true) as EditorCommitmentView);
 }
@@ -96,17 +100,18 @@ async function runLifecycle(
   const outcome = transition(current.value, event);
   if (!outcome.ok) return outcome;
 
-  const cas = await deps.commitments.update(outcome.value.commitment, expectedRowVersion);
-  if (cas !== 'OK') return err(cas === 'NOT_FOUND' ? notFound('Commitment') : conflict(STALE));
-
-  await appendAudit(deps, {
-    commitmentId: id,
-    type: outcome.value.auditType,
-    actor: caller.accountId,
-    before: outcome.value.before,
-    after: outcome.value.after,
-    correlationId: deps.ids(),
+  const cas = await persistChange(deps, {
+    commitment: outcome.value.commitment,
+    expectedRowVersion,
+    audit: {
+      type: outcome.value.auditType,
+      actor: caller.accountId,
+      before: outcome.value.before,
+      after: outcome.value.after,
+      correlationId: deps.ids(),
+    },
   });
+  if (cas !== 'OK') return err(cas === 'NOT_FOUND' ? notFound('Commitment') : conflict(STALE));
   if (event.type === 'ACTIVATE') await requestRecompute(deps, id, 'activated');
   return ok(toView(outcome.value.commitment, null, true) as EditorCommitmentView);
 }
@@ -165,19 +170,20 @@ export async function updateCommitment(
   const { commitment, change } = edited.value;
   if (change.kind === 'NONE') return ok(toView(current.value, null, true) as EditorCommitmentView);
 
-  const cas = await deps.commitments.update(commitment, expectedRowVersion);
-  if (cas !== 'OK') return err(cas === 'NOT_FOUND' ? notFound('Commitment') : conflict(STALE));
-
   const type: AuditEventType =
     change.kind === 'RENEGOTIATED' ? 'COMMITMENT_RENEGOTIATED' : 'COMMITMENT_UPDATED';
-  await appendAudit(deps, {
-    commitmentId: id,
-    type,
-    actor: caller.accountId,
-    before: change.before,
-    after: { ...change.after, ...(change.reason === null ? {} : { reason: change.reason }) },
-    correlationId: deps.ids(),
+  const cas = await persistChange(deps, {
+    commitment,
+    expectedRowVersion,
+    audit: {
+      type,
+      actor: caller.accountId,
+      before: change.before,
+      after: { ...change.after, ...(change.reason === null ? {} : { reason: change.reason }) },
+      correlationId: deps.ids(),
+    },
   });
+  if (cas !== 'OK') return err(cas === 'NOT_FOUND' ? notFound('Commitment') : conflict(STALE));
   if (change.requiresReevaluation) await requestRecompute(deps, id, 'edited');
   return ok(toView(commitment, null, true) as EditorCommitmentView);
 }
@@ -258,6 +264,7 @@ export async function linkIssue(
     removedBy: null,
   });
   await appendAudit(deps, {
+    id: deterministicUuid(`audit:link-added:${commitmentId}:${link.issueId}:${link.createdAt}`),
     commitmentId,
     type: 'LINK_ADDED',
     actor: caller.accountId,
@@ -398,15 +405,6 @@ async function exposureFor(
   return summary.ok ? { exposure: summary.value, exposureTruncated: truncated } : {};
 }
 
-export interface AuditEntry {
-  readonly type: AuditEvent['type'];
-  readonly actor: string;
-  readonly at: AuditEvent['at'];
-  /** Editors only: payloads can contain ARR. */
-  readonly beforeJson?: string | null;
-  readonly afterJson?: string | null;
-}
-
 export interface CommitmentDetail {
   readonly commitment: CommitmentView | EditorCommitmentView;
   readonly links: readonly Pick<CommitmentLink, 'issueId' | 'issueKey' | 'role'>[];
@@ -421,11 +419,11 @@ export async function getCommitment(
 ): Promise<Result<CommitmentDetail>> {
   const found = await loadCommitment(deps, id);
   if (!found.ok) return found;
-  const [editor, latest, links, events] = await Promise.all([
-    isEditor(deps, caller),
+  const editor = await isEditor(deps, caller);
+  const [latest, links, history] = await Promise.all([
     deps.evaluations.latest(id),
     deps.links.listActive(id),
-    deps.audit.listByCommitment(id, 100),
+    loadAuditEntries(deps, id, editor),
   ]);
   let reasonCodes: readonly string[] | null = null;
   if (latest !== null) {
@@ -439,17 +437,7 @@ export async function getCommitment(
   return ok({
     commitment: toView(found.value, latest, editor),
     links: links.map((l) => ({ issueId: l.issueId, issueKey: l.issueKey, role: l.role })),
-    history: events.map((e) =>
-      editor
-        ? {
-            type: e.type,
-            actor: e.actor,
-            at: e.at,
-            beforeJson: e.beforeJson,
-            afterJson: e.afterJson,
-          }
-        : { type: e.type, actor: e.actor, at: e.at },
-    ),
+    history,
     explanation: reasonCodes === null ? null : { reasonCodes },
   });
 }

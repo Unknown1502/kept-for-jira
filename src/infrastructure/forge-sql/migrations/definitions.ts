@@ -143,4 +143,12 @@ export const MIGRATIONS: readonly MigrationDefinition[] = [
   PRIMARY KEY (setting_key)
 )`,
   },
+  {
+    // Audit outbox (ADR 0006). Forge SQL has no transactions, so a commitment change and its audit
+    // event are made atomic by writing the event into this column in the SAME single-row statement
+    // as the change; the event is then copied to audit_event and the column cleared. Additive and
+    // idempotent (`IF NOT EXISTS`, supported by TiDB); never destructive.
+    name: 'v008_add_commitment_pending_audit',
+    statement: 'ALTER TABLE commitment ADD COLUMN IF NOT EXISTS pending_audit TEXT NULL',
+  },
 ];

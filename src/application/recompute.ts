@@ -11,7 +11,7 @@ import type { Result } from '../domain/shared/result';
 import { ensureAcceptanceRequested } from './acceptance-request';
 import { syncIssueProperty } from './issue-property-sync';
 import type { CommitmentLink, Deps } from './ports';
-import { appendAudit, loadForecastConfig, toStoredEvaluation } from './support';
+import { appendAudit, loadForecastConfig, persistChange, toStoredEvaluation } from './support';
 
 const SYSTEM_ACTOR = 'system:kept';
 const NOTIFY_ON: readonly EvaluationStatus[] = ['AT_RISK', 'BREACHED', 'UNPLANNED'];
@@ -19,7 +19,14 @@ const LEASE_SECONDS = 300;
 const MAX_NOTIFY_ATTEMPTS = 5;
 const MAX_CAS_RETRIES = 2;
 
-export type NotificationOutcome = 'SENT' | 'DEDUPED' | 'NOT_NEEDED' | 'EXHAUSTED' | 'IN_PROGRESS';
+export type NotificationOutcome =
+  | 'SENT'
+  | 'DEDUPED'
+  | 'NOT_NEEDED'
+  | 'EXHAUSTED'
+  | 'IN_PROGRESS'
+  /** No notification channel is connected; the evaluation is still committed, the gap is audited. */
+  | 'NOT_CONNECTED';
 
 export type RecomputeResult =
   | { readonly kind: 'SKIPPED'; readonly reason: 'NOT_OPEN' }
@@ -122,8 +129,25 @@ export async function recomputeCommitment(
           forecastDate: outcome.forecastDate,
           dueDate: outcome.dueDate,
         });
-        await deps.notifications.markSent(key, sent.commentId, deps.clock.now());
-        notification = 'SENT';
+        if (sent.delivered) {
+          await deps.notifications.markSent(key, sent.commentId, deps.clock.now());
+          notification = 'SENT';
+        } else {
+          // Nothing can be delivered by this build. Do not mark it sent and do not block the
+          // evaluation: record the gap in the audit trail so it is never mistaken for a delivery.
+          await deps.notifications.markFailed(key, deps.clock.now());
+          notification = 'NOT_CONNECTED';
+          deps.logger.warn('notification.not_connected', { commitmentId, correlationId });
+          await appendAudit(deps, {
+            id: deterministicUuid(`notification-gap:${commitmentId}:${from}:${to}:${key.onDate}`),
+            commitmentId,
+            type: 'NOTIFICATION_FAILED',
+            actor: SYSTEM_ACTOR,
+            before: { status: from },
+            after: { status: to, reason: sent.reason },
+            correlationId,
+          });
+        }
       } catch {
         await deps.notifications.markFailed(key, deps.clock.now());
         deps.logger.error('notification.failed', { commitmentId, correlationId });
@@ -184,16 +208,18 @@ export async function recomputeCommitment(
     if (event === null) break;
     const moved = transition(current, event);
     if (!moved.ok) return moved;
-    const cas = await deps.commitments.update(moved.value.commitment, current.rowVersion);
-    if (cas === 'OK') {
-      await appendAudit(deps, {
-        commitmentId,
+    const cas = await persistChange(deps, {
+      commitment: moved.value.commitment,
+      expectedRowVersion: current.rowVersion,
+      audit: {
         type: moved.value.auditType,
         actor: SYSTEM_ACTOR,
         before: moved.value.before,
         after: moved.value.after,
         correlationId,
-      });
+      },
+    });
+    if (cas === 'OK') {
       current = moved.value.commitment;
       lifecycleChanged = true;
       break;
@@ -220,16 +246,18 @@ export async function recomputeCommitment(
         at: deps.clock.now(),
       });
       if (revoked.ok) {
-        const cas = await deps.commitments.update(revoked.value.commitment, current.rowVersion);
-        if (cas === 'OK') {
-          await appendAudit(deps, {
-            commitmentId,
+        const cas = await persistChange(deps, {
+          commitment: revoked.value.commitment,
+          expectedRowVersion: current.rowVersion,
+          audit: {
             type: revoked.value.auditType,
             actor: SYSTEM_ACTOR,
             before: revoked.value.before,
             after: revoked.value.after,
             correlationId,
-          });
+          },
+        });
+        if (cas === 'OK') {
           current = revoked.value.commitment;
           lifecycleChanged = true;
         }

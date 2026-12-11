@@ -197,6 +197,25 @@ describe('failure handling: never a false healthy state, never a lost or doubled
     expect(world.audit.some((a) => a.type === 'NOTIFICATION_FAILED')).toBe(true);
   });
 
+  it('with no notification channel connected the status is still committed, and the gap is audited (never "sent")', async () => {
+    const { world, commitment } = await activeLinkedCommitment();
+    await run(world, commitment.id);
+    world.behaviour.notifierNotConnected = true;
+    slip(world);
+    world.clock.set('2026-12-12', '12:30:00');
+    const r = await run(world, commitment.id);
+    expect(r.kind === 'EVALUATED' && r.notification).toBe('NOT_CONNECTED');
+    expect(world.commitments.get(commitment.id)?.riskStatus).toBe('AT_RISK');
+    expect(world.sentNotifications).toHaveLength(0);
+    const gap = world.audit.filter((a) => a.type === 'NOTIFICATION_FAILED');
+    expect(gap).toHaveLength(1);
+    expect(gap[0]?.afterJson).toContain('NOT_CONNECTED');
+
+    // a replay neither re-records the gap nor claims anything was delivered
+    await run(world, commitment.id);
+    expect(world.audit.filter((a) => a.type === 'NOTIFICATION_FAILED')).toHaveLength(1);
+  });
+
   it('a database failure surfaces as an error (not a swallowed success) and leaves status untouched', async () => {
     const { world, commitment } = await activeLinkedCommitment();
     await run(world, commitment.id);

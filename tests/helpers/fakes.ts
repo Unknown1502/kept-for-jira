@@ -14,6 +14,7 @@ import type {
   CasResult,
   ClaimResult,
   CommitmentFilter,
+  CommitmentWriteResult,
   CommitmentLink,
   Deps,
   KeptIssueProperty,
@@ -51,6 +52,9 @@ export interface FakeWorld {
   deps: Deps;
   clock: TestClock;
   editors: Set<string>;
+  admins: Set<string>;
+  /** The outbox column: audit events committed with a row but not yet copied to `audit`. */
+  pendingAudit: Map<string, AuditEvent>;
   commitments: Map<string, Commitment>;
   links: Map<string, CommitmentLink>;
   evaluations: StoredEvaluation[];
@@ -70,11 +74,15 @@ export interface FakeWorld {
   behaviour: {
     facts: DeliveryFacts | (() => DeliveryFacts | Promise<DeliveryFacts>);
     notifierFails: boolean;
+    notifierNotConnected: boolean;
     gatewayFails: boolean;
     propertyWriteFails: boolean;
     evaluationAppendFails: boolean;
     queueFails: boolean;
     editorCheckThrows: boolean;
+    /** Simulates the audit-table write failing after the commitment change committed. */
+    auditAppendFails: boolean;
+    settleFails: boolean;
     reporterAccountId: string;
     resolvable: Map<string, { issueId: string; issueKey: string } | 'PERMISSION_DENIED'>;
   };
@@ -90,6 +98,8 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
   const world = {
     clock,
     editors: new Set<string>(['acct-editor-1']),
+    admins: new Set<string>(['acct-admin-1']),
+    pendingAudit: new Map<string, AuditEvent>(),
     commitments: new Map<string, Commitment>(),
     links: new Map<string, CommitmentLink>(),
     evaluations: [] as StoredEvaluation[],
@@ -113,11 +123,14 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
         detail: 'unset',
       } as DeliveryFacts | (() => DeliveryFacts | Promise<DeliveryFacts>),
       notifierFails: false,
+      notifierNotConnected: false,
       gatewayFails: false,
       propertyWriteFails: false,
       evaluationAppendFails: false,
       queueFails: false,
       editorCheckThrows: false,
+      auditAppendFails: false,
+      settleFails: false,
       reporterAccountId: 'acct-customer-1',
       resolvable: new Map<string, { issueId: string; issueKey: string } | 'PERMISSION_DENIED'>(),
     },
@@ -148,20 +161,36 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
         if (world.behaviour.editorCheckThrows) return Promise.reject(new Error('directory down'));
         return Promise.resolve(world.editors.has(accountId));
       },
+      isJiraAdmin: (accountId) => Promise.resolve(world.admins.has(accountId)),
     },
     commitments: {
-      insert: (c) => {
+      insert: (c, audit) => {
         if (world.commitments.has(c.id)) return Promise.reject(new Error('duplicate id'));
         world.commitments.set(c.id, c);
+        world.pendingAudit.set(c.id, audit);
         return Promise.resolve();
       },
       getById: (id) => Promise.resolve(world.commitments.get(id) ?? null),
-      update: (next, expected): Promise<CasResult> => {
+      update: (next, expected, audit): Promise<CommitmentWriteResult> => {
         const cur = world.commitments.get(next.id);
         if (cur === undefined) return Promise.resolve('NOT_FOUND');
         if (cur.rowVersion !== expected) return Promise.resolve('CONFLICT');
+        if (world.pendingAudit.has(next.id)) return Promise.resolve('AUDIT_PENDING');
         world.commitments.set(next.id, next);
+        world.pendingAudit.set(next.id, audit);
         return Promise.resolve('OK');
+      },
+      getPendingAudit: (id) => Promise.resolve(world.pendingAudit.get(id) ?? null),
+      listPendingAudits: (limit) =>
+        Promise.resolve(
+          [...world.pendingAudit.entries()]
+            .slice(0, limit)
+            .map(([commitmentId, event]) => ({ commitmentId, event })),
+        ),
+      settlePendingAudit: (id, auditId) => {
+        if (world.behaviour.settleFails) return Promise.reject(new Error('tidb timeout'));
+        if (world.pendingAudit.get(id)?.id === auditId) world.pendingAudit.delete(id);
+        return Promise.resolve();
       },
       setRiskStatus: (id, expected, next): Promise<CasResult> => {
         const cur = world.commitments.get(id);
@@ -257,11 +286,12 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
     },
     audit: {
       append: (e) => {
+        if (world.behaviour.auditAppendFails) return Promise.reject(new Error('tidb timeout'));
         if (!world.audit.some((x) => x.id === e.id)) world.audit.push(e);
         return Promise.resolve();
       },
       listByCommitment: (c, limit) =>
-        Promise.resolve(world.audit.filter((e) => e.commitmentId === c).slice(0, limit)),
+        Promise.resolve(world.audit.filter((e) => e.commitmentId === c).slice(-limit)),
     },
     notifications: {
       claim: (key, now, opts): Promise<ClaimResult> => {
@@ -349,8 +379,13 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
     notifier: {
       notifyOwner: (n) => {
         if (world.behaviour.notifierFails) return Promise.reject(new Error('jira down'));
+        if (world.behaviour.notifierNotConnected)
+          return Promise.resolve({ delivered: false, reason: 'NOT_CONNECTED' });
         world.sentNotifications.push(n);
-        return Promise.resolve({ commentId: `c-${String(world.sentNotifications.length)}` });
+        return Promise.resolve({
+          delivered: true,
+          commentId: `c-${String(world.sentNotifications.length)}`,
+        });
       },
     },
     issueProperties: {

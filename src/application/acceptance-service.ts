@@ -4,7 +4,7 @@ import type { DateOnly } from '../domain/shared/dates';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
 import type { Acceptance, Caller, Deps } from './ports';
-import { appendAudit } from './support';
+import { persistChange } from './support';
 
 const REQUEST_KEY_RE = /^[A-Z][A-Z0-9_]{1,49}-[1-9]\d{0,9}$/;
 const MAX_NOTE = 1000;
@@ -121,21 +121,23 @@ export async function decideAcceptance(
       at: deps.clock.now(),
     });
     if (!moved.ok) return moved;
-    const cas = await deps.commitments.update(moved.value.commitment, commitment.rowVersion);
-    if (cas !== 'OK') return err(conflict('Please try again.'));
-    await appendAudit(deps, {
-      commitmentId: commitment.id,
-      type: moved.value.auditType,
-      actor: caller.accountId,
-      before: moved.value.before,
-      after: {
-        ...moved.value.after,
-        requestKey: acceptance.jsmRequestKey,
-        deliveryCycle: acceptance.deliveryCycle,
-        ...(cleanNote === null ? {} : { note: cleanNote }),
+    const cas = await persistChange(deps, {
+      commitment: moved.value.commitment,
+      expectedRowVersion: commitment.rowVersion,
+      audit: {
+        type: moved.value.auditType,
+        actor: caller.accountId,
+        before: moved.value.before,
+        after: {
+          ...moved.value.after,
+          requestKey: acceptance.jsmRequestKey,
+          deliveryCycle: acceptance.deliveryCycle,
+          ...(cleanNote === null ? {} : { note: cleanNote }),
+        },
+        correlationId: deps.ids(),
       },
-      correlationId: deps.ids(),
     });
+    if (cas !== 'OK') return err(conflict('Please try again.'));
     if (decision === 'REPORT_GAP') {
       try {
         await deps.queue.enqueue(commitment.id, 'gap_reported');

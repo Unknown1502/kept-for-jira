@@ -1,5 +1,7 @@
 import { createAuditEvent } from '../domain/audit/audit-event';
-import type { AuditEventType } from '../domain/audit/audit-event';
+import type { AuditEvent, AuditEventType } from '../domain/audit/audit-event';
+import type { Commitment } from '../domain/commitments/commitment.entity';
+import { deterministicUuid } from '../domain/shared/ids';
 import { DEFAULT_FORECAST_CONFIG } from '../domain/forecast/forecast.types';
 import type { ForecastConfig } from '../domain/forecast/forecast.types';
 import type { StoredEvaluation } from './ports';
@@ -7,7 +9,7 @@ import type { EvaluationOutcome } from '../domain/forecast/evaluation-outcome';
 import { forbidden } from '../domain/shared/domain-error';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
-import type { Caller, Deps } from './ports';
+import type { CasResult, Caller, Deps } from './ports';
 
 export const SETTING_KEYS = {
   riskMarginDays: 'risk_margin_days',
@@ -102,4 +104,90 @@ export function toStoredEvaluation(id: string, outcome: EvaluationOutcome): Stor
       reasonCodes: outcome.reasonCodes,
     }),
   };
+}
+
+/**
+ * Copies one outbox event to the append-only audit table and clears the outbox. Idempotent
+ * (`append` ignores an existing id). A failure is logged and left pending: the change is already
+ * committed together with its event, so the next mutation or the daily sweep completes the copy.
+ */
+async function settleAudit(deps: Deps, commitmentId: string, event: AuditEvent): Promise<boolean> {
+  try {
+    await deps.audit.append(event);
+    await deps.commitments.settlePendingAudit(commitmentId, event.id);
+    return true;
+  } catch {
+    deps.logger.error('audit.settle_deferred', { commitmentId, type: event.type });
+    return false;
+  }
+}
+
+/** Completes any unsettled audit event of one commitment. True when nothing is left pending. */
+export async function settlePendingFor(deps: Deps, commitmentId: string): Promise<boolean> {
+  const pending = await deps.commitments.getPendingAudit(commitmentId);
+  return pending === null ? true : settleAudit(deps, commitmentId, pending);
+}
+
+/** Daily repair: settle every outbox event a crash or outage left behind. */
+export async function flushPendingAudits(
+  deps: Deps,
+  limit = 200,
+): Promise<{ settled: number; failed: number }> {
+  let settled = 0;
+  let failed = 0;
+  for (const p of await deps.commitments.listPendingAudits(limit)) {
+    if (await settleAudit(deps, p.commitmentId, p.event)) settled += 1;
+    else failed += 1;
+  }
+  return { settled, failed };
+}
+
+export interface ChangeParams {
+  readonly commitment: Commitment;
+  /** `null` inserts a new commitment; otherwise the version the change was computed from. */
+  readonly expectedRowVersion: number | null;
+  readonly audit: Omit<AuditParams, 'commitmentId' | 'id'>;
+}
+
+/**
+ * THE way a commitment row changes. The audit event travels with the row in one atomic statement
+ * (outbox, ADR 0006), so a change without its audit event is impossible, a lost compare-and-set
+ * writes nothing at all, and a replay cannot add a second logical event (the event id is derived
+ * from commitment + resulting version + type).
+ */
+export async function persistChange(deps: Deps, params: ChangeParams): Promise<CasResult> {
+  const { commitment } = params;
+  const built = createAuditEvent({
+    id: deterministicUuid(
+      `audit:${commitment.id}:${String(commitment.rowVersion)}:${params.audit.type}`,
+    ),
+    commitmentId: commitment.id,
+    type: params.audit.type,
+    actor: params.audit.actor,
+    at: deps.clock.now(),
+    before: params.audit.before,
+    after: params.audit.after,
+    correlationId: params.audit.correlationId,
+  });
+  if (!built.ok) {
+    deps.logger.error('audit.invalid_event', { type: params.audit.type, code: built.error.code });
+    throw built.error;
+  }
+  const event = built.value;
+
+  if (params.expectedRowVersion === null) {
+    await deps.commitments.insert(commitment, event);
+    await settleAudit(deps, commitment.id, event);
+    return 'OK';
+  }
+
+  let result = await deps.commitments.update(commitment, params.expectedRowVersion, event);
+  if (result === 'AUDIT_PENDING') {
+    // A previous change committed but its audit copy never finished: finish it, then retry once.
+    await settlePendingFor(deps, commitment.id);
+    result = await deps.commitments.update(commitment, params.expectedRowVersion, event);
+  }
+  if (result === 'AUDIT_PENDING') return 'CONFLICT';
+  if (result === 'OK') await settleAudit(deps, commitment.id, event);
+  return result;
 }

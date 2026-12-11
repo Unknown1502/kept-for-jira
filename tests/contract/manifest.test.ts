@@ -11,8 +11,15 @@ interface FnModule {
 }
 interface Manifest {
   app: { runtime: { name: string }; id?: string; licensing?: unknown };
-  permissions?: { external?: unknown; scopes?: unknown };
+  permissions?: { external?: unknown; scopes?: string[] };
+  resources?: { key: string; path: string }[];
   modules: {
+    'jira:globalPage'?: {
+      key: string;
+      resource: string;
+      render?: string;
+      resolver?: { function: string };
+    }[];
     function: FnModule[];
     consumer: { key: string; queue: string; function: string }[];
     trigger: { key: string; function: string; events: string[] }[];
@@ -48,7 +55,7 @@ describe('manifest.yml contract', () => {
       const file = resolve(root, 'src', `${modulePath}.ts`);
       expect(existsSync(file), `${fn.handler} -> ${file}`).toBe(true);
       expect(readFileSync(file, 'utf8')).toMatch(
-        new RegExp(String.raw`export (async )?function ${exportName}\b`),
+        new RegExp(String.raw`export (async function|function|const) ${exportName}\b`),
       );
     }
   });
@@ -86,5 +93,28 @@ describe('manifest.yml contract', () => {
 
   it('stays within the 5 scheduled-trigger platform limit', () => {
     expect(manifest.modules.scheduledTrigger.length).toBeLessThanOrEqual(5);
+  });
+
+  it('serves the ledger as a native UI Kit global page backed by the resolver function', () => {
+    const page = manifest.modules['jira:globalPage']?.[0];
+    expect(page?.render).toBe('native');
+    const fnKeys = new Set(manifest.modules.function.map((f) => f.key));
+    expect(fnKeys.has(page?.resolver?.function ?? '')).toBe(true);
+    const resource = manifest.resources?.find((r) => r.key === page?.resource);
+    expect(resource, 'page resource is declared').toBeDefined();
+    expect(existsSync(resolve(root, resource?.path ?? 'missing'))).toBe(true);
+  });
+
+  it('requests only the read scopes the authorizer needs (least privilege, no write scopes)', () => {
+    expect(manifest.permissions?.scopes).toEqual(['read:jira-user', 'read:jira-work']);
+    expect(
+      manifest.permissions?.scopes?.some((scope) => /^(write|delete|manage):/.test(scope)),
+    ).toBe(false);
+  });
+
+  it('the daily trigger runs the sweep (which also repairs the audit outbox)', () => {
+    expect(
+      readFileSync(resolve(root, 'src/functions/scheduled/daily-reconciliation.ts'), 'utf8'),
+    ).toContain('dailySweep');
   });
 });

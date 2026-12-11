@@ -1,4 +1,5 @@
 import { recomputeCommitment } from './recompute';
+import { flushPendingAudits } from './support';
 import type { Deps } from './ports';
 
 const BATCH = 100;
@@ -8,6 +9,9 @@ export interface SweepSummary {
   readonly evaluated: number;
   readonly statusChanges: number;
   readonly failures: number;
+  /** Audit events found in the outbox and copied to the audit table by this run. */
+  readonly auditsSettled: number;
+  readonly auditsUnsettled: number;
 }
 
 /**
@@ -22,6 +26,16 @@ export async function dailySweep(deps: Deps, correlationId: string): Promise<Swe
   let evaluated = 0;
   let statusChanges = 0;
   let failures = 0;
+
+  // First repair any change whose audit copy a crash left in the outbox (ADR 0006).
+  let flushed: { settled: number; failed: number };
+  try {
+    flushed = await flushPendingAudits(deps);
+  } catch {
+    // A corrupt outbox row must not stop evaluation; it is reported and counted instead.
+    deps.logger.error('sweep.audit_flush_failed', { correlationId });
+    flushed = { settled: 0, failed: 1 };
+  }
 
   for (;;) {
     const batch = await deps.commitments.listOpen(after, BATCH);
@@ -53,8 +67,23 @@ export async function dailySweep(deps: Deps, correlationId: string): Promise<Swe
     after = batch[batch.length - 1]?.id ?? null;
     if (batch.length < BATCH || after === null) break;
   }
-  deps.logger.info('sweep.done', { examined, evaluated, statusChanges, failures, correlationId });
-  return { examined, evaluated, statusChanges, failures };
+  deps.logger.info('sweep.done', {
+    examined,
+    evaluated,
+    statusChanges,
+    failures,
+    auditsSettled: flushed.settled,
+    auditsUnsettled: flushed.failed,
+    correlationId,
+  });
+  return {
+    examined,
+    evaluated,
+    statusChanges,
+    failures,
+    auditsSettled: flushed.settled,
+    auditsUnsettled: flushed.failed,
+  };
 }
 
 /** Event handlers stay thin: map a Jira issue to affected commitments and enqueue them. */

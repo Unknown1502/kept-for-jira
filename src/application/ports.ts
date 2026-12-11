@@ -11,6 +11,8 @@ import type { IdGenerator } from '../domain/shared/ids';
  * results (not locks) are the concurrency primitive: a lost race returns CONFLICT, never overwrites.
  */
 export type CasResult = 'OK' | 'CONFLICT' | 'NOT_FOUND';
+/** `AUDIT_PENDING`: the row still holds an unsettled audit event; settle it, then retry (ADR 0006). */
+export type CommitmentWriteResult = CasResult | 'AUDIT_PENDING';
 export type LogFields = Readonly<Record<string, string | number | boolean | null>>;
 
 export interface Clock {
@@ -27,8 +29,10 @@ export interface Logger {
 }
 
 export interface Authorizer {
-  /** True when the account belongs to the configured Commitment Editors group. */
+  /** True when the account belongs to the configured Commitment Editors group. Fails closed. */
   isEditor(accountId: string): Promise<boolean>;
+  /** True when the account holds the Jira "Administer Jira" global permission. */
+  isJiraAdmin(accountId: string): Promise<boolean>;
 }
 
 export interface CommitmentLink {
@@ -66,14 +70,36 @@ export interface Page<T> {
   readonly total: number;
 }
 
+export interface PendingAudit {
+  readonly commitmentId: string;
+  readonly event: AuditEvent;
+}
+
 export interface CommitmentRepository {
-  /** Fails if the id exists (primary key). */
-  insert(commitment: Commitment): Promise<void>;
+  /**
+   * Inserts the commitment AND stores `audit` in its `pending_audit` column in one statement, so
+   * the row cannot exist without its audit event. Throws `PersistenceError('DUPLICATE')` on an
+   * existing id.
+   */
+  insert(commitment: Commitment, audit: AuditEvent): Promise<void>;
   getById(id: string): Promise<Commitment | null>;
-  /** Writes `next` only if the stored row_version equals `expectedRowVersion`. */
-  update(next: Commitment, expectedRowVersion: number): Promise<CasResult>;
-  /** Cache write by the evaluation use case only; does not bump row_version. */
+  /**
+   * Writes `next` and stores `audit` in the same single-row statement, only if the stored
+   * row_version equals `expectedRowVersion` and no earlier audit event is still pending.
+   */
+  update(
+    next: Commitment,
+    expectedRowVersion: number,
+    audit: AuditEvent,
+  ): Promise<CommitmentWriteResult>;
+  /** Cache write by the evaluation use case only; does not bump row_version or touch the outbox. */
   setRiskStatus(id: string, expected: EvaluationStatus, next: EvaluationStatus): Promise<CasResult>;
+  /** The unsettled audit event of one commitment, if any. */
+  getPendingAudit(id: string): Promise<AuditEvent | null>;
+  /** Unsettled audit events across commitments, oldest first, for the daily repair sweep. */
+  listPendingAudits(limit: number): Promise<readonly PendingAudit[]>;
+  /** Clears the outbox only if it still holds `auditId` (so a newer event is never erased). */
+  settlePendingAudit(id: string, auditId: string): Promise<void>;
   list(filter: CommitmentFilter, page: PageRequest): Promise<Page<Commitment>>;
   /** Keyset pagination over open commitments for the daily sweep. */
   listOpen(afterId: string | null, limit: number): Promise<readonly Commitment[]>;
@@ -117,6 +143,7 @@ export interface AuditRepository {
    * existing id is a no-op (INSERT IGNORE), which makes replayed events safe.
    */
   append(event: AuditEvent): Promise<void>;
+  /** The most recent `limit` events of one commitment, oldest first. */
   listByCommitment(commitmentId: string, limit: number): Promise<readonly AuditEvent[]>;
 }
 
@@ -205,9 +232,14 @@ export interface OwnerNotification {
   readonly dueDate: DateOnly;
 }
 
+export type NotifyResult =
+  | { readonly delivered: true; readonly commentId: string | null }
+  /** No delivery channel is wired in this build; nothing was sent. Never reported as success. */
+  | { readonly delivered: false; readonly reason: 'NOT_CONNECTED' };
+
 export interface OwnerNotifier {
   /** Posts an in-Jira comment that @mentions the owner. Must not include ARR. */
-  notifyOwner(notification: OwnerNotification): Promise<{ commentId: string | null }>;
+  notifyOwner(notification: OwnerNotification): Promise<NotifyResult>;
 }
 
 /** Minimal derived entity property (`kept-commitments`): only what JQL needs, never ARR. */

@@ -1,0 +1,172 @@
+import { DomainError } from '../domain/shared/domain-error';
+import type { Result } from '../domain/shared/result';
+import { PersistenceError } from './errors';
+import { getAuditHistory } from './audit-history';
+import {
+  activateCommitment,
+  createCommitment,
+  getCommitment,
+  listCommitments,
+  renegotiateCommitment,
+  updateCommitment,
+  waiveCommitment,
+} from './ledger-service';
+import type { Caller, Deps } from './ports';
+import { previewEvaluation, reevaluateCommitment } from './reevaluate';
+import { getDisplaySettings, getSettings, updateSettings } from './settings-service';
+import { isEditor } from './support';
+
+/**
+ * The single, transport-neutral entry point the UI resolver calls. It exists so that:
+ *  - identity is a parameter the *platform* supplies (`caller`); no payload field is ever read as
+ *    an identity, role or permission;
+ *  - every payload is `unknown` and is shape-checked here before any use case sees it;
+ *  - the response is one serialisable envelope, and unexpected failures become a generic error
+ *    (details go to the redacting logger, never to the browser).
+ */
+export type ApiErrorCode = DomainError['code'] | 'INTERNAL' | 'UNKNOWN_FUNCTION';
+
+export type ApiResponse<T = unknown> =
+  | { readonly ok: true; readonly data: T }
+  | {
+      readonly ok: false;
+      readonly error: {
+        readonly code: ApiErrorCode;
+        readonly message: string;
+        readonly field: string | null;
+      };
+    };
+
+type Payload = Readonly<Record<string, unknown>>;
+type Handler = (deps: Deps, caller: Caller, payload: Payload) => Promise<Result<unknown>>;
+
+const bad = (field: string, message: string): Result<never> => ({
+  ok: false,
+  error: new DomainError('VALIDATION_FAILED', message, { field }),
+});
+
+function idOf(payload: Payload): string | null {
+  const id = payload['id'];
+  return typeof id === 'string' && id.length > 0 && id.length <= 64 ? id : null;
+}
+
+function versionOf(payload: Payload): number | null {
+  const v = payload['expectedRowVersion'];
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1 ? v : null;
+}
+
+/** Wraps a use case that needs an `id` (and optionally the version the user last saw). */
+function withId(
+  run: (deps: Deps, caller: Caller, id: string, payload: Payload) => Promise<Result<unknown>>,
+): Handler {
+  return (deps, caller, payload) => {
+    const id = idOf(payload);
+    return id === null
+      ? Promise.resolve(bad('id', 'id is required.'))
+      : run(deps, caller, id, payload);
+  };
+}
+
+function withIdAndVersion(
+  run: (
+    deps: Deps,
+    caller: Caller,
+    id: string,
+    version: number,
+    payload: Payload,
+  ) => Promise<Result<unknown>>,
+): Handler {
+  return withId((deps, caller, id, payload) => {
+    const version = versionOf(payload);
+    return version === null
+      ? Promise.resolve(bad('expectedRowVersion', 'expectedRowVersion is required.'))
+      : run(deps, caller, id, version, payload);
+  });
+}
+
+const HANDLERS: Readonly<Record<string, Handler>> = {
+  whoAmI: async (deps, caller) => ({
+    ok: true,
+    value: {
+      isEditor: await isEditor(deps, caller),
+      isAdmin: await deps.authorizer.isJiraAdmin(caller.accountId).catch(() => false),
+      ...(await getDisplaySettings(deps)),
+    },
+  }),
+  listCommitments: (deps, caller, p) => listCommitments(deps, caller, p),
+  getCommitment: withId((deps, caller, id) => getCommitment(deps, caller, id)),
+  getAuditHistory: withId((deps, caller, id, p) => getAuditHistory(deps, caller, id, p['limit'])),
+  createCommitment: (deps, caller, p) => createCommitment(deps, caller, p['commitment']),
+  updateCommitment: withIdAndVersion((deps, caller, id, v, p) =>
+    updateCommitment(deps, caller, id, v, p['patch'], p['reason']),
+  ),
+  activateCommitment: withIdAndVersion((deps, caller, id, v) =>
+    activateCommitment(deps, caller, id, v),
+  ),
+  waiveCommitment: withIdAndVersion((deps, caller, id, v, p) =>
+    waiveCommitment(deps, caller, id, v, p['reason']),
+  ),
+  renegotiateCommitment: withIdAndVersion((deps, caller, id, v, p) =>
+    renegotiateCommitment(deps, caller, id, v, {
+      newDueDate: p['newDueDate'],
+      reason: p['reason'],
+      ...(p['newGraceDays'] === undefined ? {} : { newGraceDays: p['newGraceDays'] }),
+    }),
+  ),
+  previewEvaluation: withId((deps, caller, id) => previewEvaluation(deps, caller, id)),
+  reevaluateCommitment: withId((deps, caller, id) => reevaluateCommitment(deps, caller, id)),
+  getSettings: (deps, caller) => getSettings(deps, caller),
+  updateSettings: (deps, caller, p) => updateSettings(deps, caller, p['settings']),
+};
+
+export const API_FUNCTIONS: readonly string[] = Object.keys(HANDLERS);
+
+function asPayload(value: unknown): Payload {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Payload)
+    : {};
+}
+
+const FAIL: ApiResponse<never> = {
+  ok: false,
+  error: { code: 'INTERNAL', message: 'Something went wrong. Please try again.', field: null },
+};
+
+export async function handleApiRequest(
+  deps: Deps,
+  caller: unknown,
+  name: string,
+  payload: unknown,
+): Promise<ApiResponse> {
+  // Fail closed: no platform-supplied identity, no access (even to read-only data).
+  const accountId =
+    typeof caller === 'object' && caller !== null
+      ? (caller as Record<string, unknown>)['accountId']
+      : undefined;
+  if (typeof accountId !== 'string' || accountId.length === 0 || accountId.length > 128) {
+    return {
+      ok: false,
+      error: { code: 'FORBIDDEN', message: 'You must be signed in to use Kept.', field: null },
+    };
+  }
+  const handler = Object.hasOwn(HANDLERS, name) ? HANDLERS[name] : undefined;
+  if (handler === undefined) {
+    return {
+      ok: false,
+      error: { code: 'UNKNOWN_FUNCTION', message: 'Unknown request.', field: null },
+    };
+  }
+  try {
+    const result = await handler(deps, { accountId }, asPayload(payload));
+    if (result.ok) return { ok: true, data: result.value };
+    const { code, message, field } = result.error;
+    return { ok: false, error: { code, message, field } };
+  } catch (error) {
+    deps.logger.error('api.unhandled', {
+      fn: name,
+      kind: error instanceof PersistenceError ? error.code : 'ERROR',
+      ...(error instanceof PersistenceError ? error.context : {}),
+    });
+    return FAIL;
+  }
+}

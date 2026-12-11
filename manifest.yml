@@ -1,4 +1,12 @@
 modules:
+  jira:globalPage:
+    - key: kept-ledger-page
+      title: Kept
+      description: Customer commitment ledger
+      resource: ledger-ui
+      render: native
+      resolver:
+        function: kept-resolver
   sql:
     - key: main
       engine: mysql
@@ -17,6 +25,8 @@ modules:
       function: daily-reconciliation
       interval: day
   function:
+    - key: kept-resolver
+      handler: functions/resolver.handler
     - key: migration-run
       handler: functions/consumers/migration-consumer.runMigration
       timeoutSeconds: 900
@@ -24,6 +34,14 @@ modules:
       handler: functions/triggers/lifecycle-trigger.enqueueMigration
     - key: daily-reconciliation
       handler: functions/scheduled/daily-reconciliation.dailyReconciliation
+resources:
+  - key: ledger-ui
+    path: src/frontend/index.tsx
+permissions:
+  scopes:
+    # Read the invoking user's own groups (editor check) and own Administer Jira permission (settings).
+    - read:jira-user
+    - read:jira-work
 app:
   runtime:
     name: nodejs24.x

@@ -1,18 +1,38 @@
 # Data model (Forge SQL)
 
 Source: `src/infrastructure/forge-sql/migrations/definitions.ts` (authoritative); decisions in
-[ADR 0002](adr/0002-forge-sql-source-of-truth.md). Seven tables, as recommended by the master prompt;
-no deviation.
+[ADR 0002](adr/0002-forge-sql-source-of-truth.md). Seven tables, as recommended by the master prompt. Slice 2
+adds **one nullable column** to `commitment` (`pending_audit`, migration `v008`, [ADR 0006](adr/0006-audit-outbox-no-transactions.md))
+and no new table; shipped migrations v001-v007 are unchanged.
 
-| Table                 | Key                                                | Notes                                                                                                                                                                                                                                                                                             |
-| --------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `commitment`          | `id CHAR(36)`                                      | Customer, title, `due_date DATE`, `grace_days`, `arr_cents BIGINT` (minor units), consequence, owner, `lifecycle_state`, engine-owned `risk_status`, `delivery_cycle`, `row_version` (optimistic concurrency), `is_synthetic`. Indexes: (state,due), (risk,due), (owner,due), (customer_key,due). |
-| `commitment_link`     | `(commitment_id, issue_id)`                        | `role` PRIMARY/SUPPORTING; soft-removal (`removed_at/by`) so history survives; index on `issue_id` for event fan-out.                                                                                                                                                                             |
-| `evaluation`          | `id`                                               | Timestamped snapshots: p50/p85/forecast dates, `slack_days`, `status`, `method`, `inputs_hash`, typed `error_code`, compact `inputs_snapshot`. Index (commitment, computed_at). Never user-editable.                                                                                              |
-| `acceptance`          | `id`                                               | One per `(commitment_id, delivery_cycle)`; unique `jsm_request_key`; customer decision mirrored from JSM.                                                                                                                                                                                         |
-| `audit_event`         | `id`                                               | Append-only; `commitment_id` nullable for install-level events; before/after JSON capped at 16,000 chars; `correlation_id`.                                                                                                                                                                       |
-| `notification_dedupe` | `(commitment_id, from_status, to_status, on_date)` | At-most-once owner notifications per transition per day.                                                                                                                                                                                                                                          |
-| `settings`            | `setting_key`                                      | JSON values; changes audited.                                                                                                                                                                                                                                                                     |
+| Table                 | Key                                                | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `commitment`          | `id CHAR(36)`                                      | Customer, title, `due_date DATE`, `grace_days`, `arr_cents BIGINT` (minor units), consequence, owner, `lifecycle_state`, engine-owned `risk_status`, `delivery_cycle`, `row_version` (optimistic concurrency), `is_synthetic`, **`pending_audit TEXT NULL`** (audit outbox: the serialised event written in the same statement as the change, cleared once copied to `audit_event`). Indexes: (state,due), (risk,due), (owner,due), (customer_key,due). |
+| `commitment_link`     | `(commitment_id, issue_id)`                        | `role` PRIMARY/SUPPORTING; soft-removal (`removed_at/by`) so history survives; index on `issue_id` for event fan-out.                                                                                                                                                                                                                                                                                                                                   |
+| `evaluation`          | `id`                                               | Timestamped snapshots: p50/p85/forecast dates, `slack_days`, `status`, `method`, `inputs_hash`, typed `error_code`, compact `inputs_snapshot`. Index (commitment, computed_at). Never user-editable.                                                                                                                                                                                                                                                    |
+| `acceptance`          | `id`                                               | One per `(commitment_id, delivery_cycle)`; unique `jsm_request_key`; customer decision mirrored from JSM.                                                                                                                                                                                                                                                                                                                                               |
+| `audit_event`         | `id`                                               | Append-only; `commitment_id` nullable for install-level events; before/after JSON capped at 16,000 chars; `correlation_id`.                                                                                                                                                                                                                                                                                                                             |
+| `notification_dedupe` | `(commitment_id, from_status, to_status, on_date)` | At-most-once owner notifications per transition per day.                                                                                                                                                                                                                                                                                                                                                                                                |
+| `settings`            | `setting_key`                                      | JSON values; changes audited.                                                                                                                                                                                                                                                                                                                                                                                                                           |
+
+## Repository semantics (as implemented in `src/infrastructure/forge-sql/`)
+
+- Every statement is **one parameterised statement**; user values are always bound (`?`). The only text
+  interpolated into SQL is constant fragments, allow-listed `ORDER BY` expressions, and integers that were
+  validated and clamped (`LIMIT`/`OFFSET`, max 200).
+- Rows are read as `unknown` through `RowReader` and mapped to domain objects; a value that fails
+  validation raises `PersistenceError('CORRUPT_ROW')` carrying only table and column (never the value).
+- Writes: `commitment` INSERT is a plain `INSERT` (a duplicate id is an error, never silent). `UPDATE` is
+  compare-and-set on `row_version` and `pending_audit IS NULL`. `audit_event`, `evaluation`, `commitment_link`,
+  `acceptance` and `notification_dedupe` inserts are `INSERT IGNORE` on their primary/unique keys, so replays are no-ops.
+- `audit_event` has no UPDATE or DELETE path anywhere in the code (append-only).
+- Ordering is deterministic: every list ends with `id ASC`; risk sort uses an explicit severity `CASE`
+  (BREACHED, AT_RISK, UNKNOWN, UNPLANNED, WATCH, ON_TRACK, DELIVERED). History returns the most recent N events, oldest first.
+- Settings are an upsert (`ON DUPLICATE KEY UPDATE`). Keys in use: `editor_group`, `time_zone` (IANA, default
+  UTC), `currency` (ISO 4217 for display only, default USD; one currency per installation),
+  `risk_margin_days`, `unplanned_window_days`.
+- No cross-table atomicity exists (no transactions, no FKs); each multi-step flow is built from idempotent
+  steps with a deterministic key, and the commitment/audit pair uses the outbox.
 
 ## Type conventions
 
@@ -21,10 +41,16 @@ read back as string and parsed with a safe-integer check; `TINYINT(1)` booleans.
 
 ## Migration rules
 
-Append-only `vNNN_` names; one idempotent statement each; no `AUTO_INCREMENT`, FK, `DROP`,
-`TRUNCATE`, `ALTER` in the baseline (a contract test enforces this). Platform limit: 25 DDL/min.
+Append-only `vNNN_` names; one idempotent statement each; no `AUTO_INCREMENT`, FK, `DROP`, `TRUNCATE`,
+`RENAME`, `MODIFY` or `CHANGE`. The only non-`CREATE` migration is v008, an additive
+`ALTER TABLE ... ADD COLUMN IF NOT EXISTS ... NULL` (a contract test pins this). Platform limit: 25 DDL/min.
 
 ## Not yet verified
 
-Real-database execution (BLOCKED, no Docker daemon locally), transaction API, query-timeout behaviour
-at scale (SELECT timeout 5 s → all reads bounded and indexed).
+Real-database execution (BLOCKED, no Docker daemon locally, no site). The adapters' SQL is executed in tests
+against SQLite built from the same migrations (see TEST_PLAN.md): that proves statement shape, binding,
+compare-and-set, uniqueness, ordering and pagination, **not** TiDB behaviour. Specifically unverified: v008 on
+TiDB, the duplicate-key error shape, `affectedRows` semantics (matched vs changed; the adapters tolerate both),
+and query-timeout behaviour at scale (SELECT timeout 5 s → every read is bounded and indexed; `pending_audit IS NOT NULL`
+and the keyset `id` scan are unindexed table scans, acceptable at the expected size and run daily).
+Transactions are **not available** (verified in the docs) - hence the outbox.

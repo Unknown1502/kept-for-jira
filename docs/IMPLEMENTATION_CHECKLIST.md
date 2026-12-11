@@ -27,7 +27,7 @@ Evidence is from 2026-12-08 on Node 22.17.1 unless stated.
 | Seven tables via versioned idempotent migrations                       | PASS (static + fake runner)                   | `migrations.test.ts`                             |
 | Migrations against a real database                                     | **BLOCKED**                                   | Docker daemon / Forge site                       |
 | Install/upgrade trigger → queue → consumer wiring                      | PASS (manifest contract) / **BLOCKED** (live) | `manifest.test.ts`; needs deployed app           |
-| Repository ports/adapters                                              | NOT STARTED                                   | Slice 2                                          |
+| Repository ports/adapters                                              | PASS (SQLite harness) / **BLOCKED** (live)    | Slice 2 section below                            |
 | Seeded synthetic fixtures (tests only)                                 | PASS                                          | `tests/helpers/`                                 |
 
 ## Phase 2 — application layer (evidence 2026-12-12, PowerShell, Node 22.17.1)
@@ -35,36 +35,63 @@ Evidence is from 2026-12-08 on Node 22.17.1 unless stated.
 `npm run verify` exit 0: 19 files / 361 tests. In-memory ports only; **no Forge SQL adapter, Jira
 adapter, resolver, UI or JSM adapter exists yet**, so every "integration" below is BLOCKED or NOT STARTED.
 
-| Item                                                                                      | Status                                  | Evidence / prerequisite                                         |
-| ----------------------------------------------------------------------------------------- | --------------------------------------- | --------------------------------------------------------------- |
-| `evaluate()` outcome (reason codes, explanation, next action, transition)                 | PASS                                    | `evaluation-outcome.test.ts` (13)                               |
-| Application ports                                                                         | PASS (interfaces)                       | `src/application/ports.ts`                                      |
-| Ledger use cases: create/update/activate/waive/renegotiate/link/unlink/list/get           | PASS (logic)                            | `ledger-service.test.ts` (18)                                   |
-| Editor authorization + ARR redaction at the service boundary                              | PASS (logic)                            | non-editor writes FORBIDDEN; ARR key absent; fails closed       |
-| Recompute pipeline: idempotent, concurrent-safe, deduped notification, unknown-on-failure | PASS (logic)                            | `recompute.test.ts` (22)                                        |
-| Daily sweep, event fan-out                                                                | PASS (logic)                            | `recompute.test.ts`                                             |
-| Delivery detection → one JSM acceptance request per delivery cycle                        | PASS (logic) / **BLOCKED** (JSM)        | needs JSM project, request type, customer account               |
-| Customer confirm / report-gap with caller-identity check                                  | PASS (logic) / **BLOCKED** (portal)     | `acceptance.test.ts` (12); portal module unverified             |
-| Derived `kept-commitments` property value                                                 | PASS (logic) / **BLOCKED** (Jira write) | needs site; JQL indexing unverified                             |
-| Seeder v1 (ledger rows, synthetic flag, repeatable)                                       | PASS (logic) / NOT STARTED (Jira side)  | creates no Jira projects/issues/versions; reset not implemented |
-| Six section-15 scenarios                                                                  | PASS (logic) / **BLOCKED** (on-site)    | [ACCEPTANCE_SCENARIOS.md](ACCEPTANCE_SCENARIOS.md)              |
-| Forge SQL repositories                                                                    | NOT STARTED                             | next task; contract tests run on fakes only until a site exists |
-| Jira adapters (facts, directory, comments, entity property), triggers, queue consumer     | NOT STARTED                             | needs `@forge/api`; behaviour unverified                        |
-| Resolvers + UI Kit ledger, detail, issue panel, admin                                     | NOT STARTED                             | needs `@forge/react`, `@forge/resolver`, `@forge/bridge`        |
-| Editor-group check against real Jira groups                                               | NOT STARTED                             | `Authorizer` port only                                          |
-| CSV import, Rovo, validator                                                               | NOT STARTED                             |                                                                 |
+| Item                                                                                      | Status                                           | Evidence / prerequisite                                         |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------ | --------------------------------------------------------------- |
+| `evaluate()` outcome (reason codes, explanation, next action, transition)                 | PASS                                             | `evaluation-outcome.test.ts` (13)                               |
+| Application ports                                                                         | PASS (interfaces)                                | `src/application/ports.ts`                                      |
+| Ledger use cases: create/update/activate/waive/renegotiate/link/unlink/list/get           | PASS (logic)                                     | `ledger-service.test.ts` (18)                                   |
+| Editor authorization + ARR redaction at the service boundary                              | PASS (logic)                                     | non-editor writes FORBIDDEN; ARR key absent; fails closed       |
+| Recompute pipeline: idempotent, concurrent-safe, deduped notification, unknown-on-failure | PASS (logic)                                     | `recompute.test.ts` (22)                                        |
+| Daily sweep, event fan-out                                                                | PASS (logic)                                     | `recompute.test.ts`                                             |
+| Delivery detection → one JSM acceptance request per delivery cycle                        | PASS (logic) / **BLOCKED** (JSM)                 | needs JSM project, request type, customer account               |
+| Customer confirm / report-gap with caller-identity check                                  | PASS (logic) / **BLOCKED** (portal)              | `acceptance.test.ts` (12); portal module unverified             |
+| Derived `kept-commitments` property value                                                 | PASS (logic) / **BLOCKED** (Jira write)          | needs site; JQL indexing unverified                             |
+| Seeder v1 (ledger rows, synthetic flag, repeatable)                                       | PASS (logic) / NOT STARTED (Jira side)           | creates no Jira projects/issues/versions; reset not implemented |
+| Six section-15 scenarios                                                                  | PASS (logic) / **BLOCKED** (on-site)             | [ACCEPTANCE_SCENARIOS.md](ACCEPTANCE_SCENARIOS.md)              |
+| Forge SQL repositories                                                                    | PASS (SQLite harness) / **BLOCKED** (live)       | see Slice 2 section                                             |
+| Jira adapters (facts, directory, comments, entity property), triggers, queue consumer     | NOT STARTED                                      | needs `@forge/api`; behaviour unverified                        |
+| Resolvers + UI Kit ledger, detail, admin (issue panel is Slice 3)                         | PASS (logic, types, lint) / **BLOCKED** (render) | see Slice 2 section                                             |
+| Editor-group check against real Jira groups                                               | PASS (mocked API) / **BLOCKED** (live)           | see Slice 2 section                                             |
+| CSV import, Rovo, validator                                                               | NOT STARTED                                      |                                                                 |
+
+## Slice 2 — persistence, authorization, first ledger UI (evidence 2026-12-12, PowerShell, Node 22.17.1)
+
+`npm run verify` exit 0: 29 files / 557 tests. Nothing below has run against a real Forge SQL database,
+a real Jira site or a rendered UI. The `deep` external audit required by the blast-radius rule
+(authz, ARR redaction, data model) has **NOT been run**; do not push or deploy before it.
+
+| Item                                                                              | Status                                    | Evidence / prerequisite                                                                           |
+| --------------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Repository ports and error model (`PersistenceError`)                             | PASS                                      | `ports.ts`, `errors.ts`                                                                           |
+| Forge SQL adapters on the seven tables (parameterised, allow-listed sort)         | PASS (SQLite harness)                     | `tests/unit/infrastructure/forge-sql/` (76) on real migrations; SQLite is not TiDB                |
+| Optimistic concurrency + atomic commitment/audit via outbox (no SQL transactions) | PASS (SQLite harness)                     | [ADR 0006](adr/0006-audit-outbox-no-transactions.md); `audit-outbox.test.ts` (13); mutations      |
+| Migration v008 (`pending_audit`) on TiDB                                          | **BLOCKED**                               | needs live Forge SQL; `ADD COLUMN IF NOT EXISTS` support unverified                               |
+| Use cases: create/read/list/update/activate/waive/renegotiate/audit/re-evaluate   | PASS (logic + SQL)                        | `api.ts`, `reevaluate.ts`, `audit-history.ts`; `settings-and-reevaluate.test.ts` (20)             |
+| Archive / delete                                                                  | PASS (by design)                          | domain has no archive state; deactivation = WAIVED with mandatory reason; rows never deleted      |
+| Server-side authz: editors, admin, ARR omitted from non-editors, fail closed      | PASS (logic, mocked Jira API)             | `tests/security/authorization.test.ts` (43), `jira-authorizer.test.ts` (5)                        |
+| Live Jira group / `mypermissions` calls via `asUser`                              | **BLOCKED**                               | needs a site; response shapes taken from docs, not observed                                       |
+| Resolver + manifest wiring (`jira:globalPage`, scopes)                            | PASS (manifest contract) / **BLOCKED**    | `manifest.test.ts`; `forge lint` needs `forge register` + `forge login`; Node 22.17.1 < Forge CLI |
+| Ledger UI: list, detail, create, edit, lifecycle, audit history, settings         | PASS (types, lint, view-model tests (26)) | **BLOCKED**: never rendered; bundle, accessibility and UI Kit behaviour unverified                |
+| Loading / empty / error / denied / validation states                              | PASS (code) / **BLOCKED** (visual)        | `src/frontend/`                                                                                   |
+| Linked-work UI, issue panel                                                       | NOT STARTED                               | Slice 3                                                                                           |
+| CSV import                                                                        | NOT STARTED                               | deferred                                                                                          |
+| Dependency audit                                                                  | ACCEPTED, TRACKED                         | `npm audit --omit=dev`: 15 transitive (7 moderate, 8 high) via `@forge/react`/`@forge/bridge`     |
+
+Known gaps: link add/remove and settings audits are not outbox-atomic (documented); re-evaluate falls
+back to read-only preview when queue/property writers are not connected; Jira facts/issue/notifier
+adapters remain honest "not connected" stubs until Slice 3/4.
 
 ## Later slices
 
-| Slice                                                                          | Status                        |
-| ------------------------------------------------------------------------------ | ----------------------------- |
-| 2 Ledger (use cases, authz + ARR redaction, UI, CSV import, audit persistence) | IN PROGRESS (use cases done)  |
-| 3 Jira linking, issue panel, explainable evaluation, what-if                   | IN PROGRESS (logic done)      |
-| 4 Event-driven recomputation, notifications, entity property                   | IN PROGRESS (logic done)      |
-| 5 JQL index and optional workflow guard                                        | NOT STARTED (needs real site) |
-| 6 JSM acceptance loop                                                          | IN PROGRESS (logic done)      |
-| 7 Admin, health, demo seeder, runbook                                          | NOT STARTED                   |
-| 8 Rovo / MCP (`app.rovo` metadata due 2027-01-05)                              | NOT STARTED                   |
+| Slice                                                              | Status                                                  |
+| ------------------------------------------------------------------ | ------------------------------------------------------- |
+| 2 Ledger (use cases, authz + ARR redaction, UI, audit persistence) | DONE offline; live checks BLOCKED (CSV import deferred) |
+| 3 Jira linking, issue panel, explainable evaluation, what-if       | IN PROGRESS (logic done)                                |
+| 4 Event-driven recomputation, notifications, entity property       | IN PROGRESS (logic done)                                |
+| 5 JQL index and optional workflow guard                            | NOT STARTED (needs real site)                           |
+| 6 JSM acceptance loop                                              | IN PROGRESS (logic done)                                |
+| 7 Admin, health, demo seeder, runbook                              | NOT STARTED                                             |
+| 8 Rovo / MCP (`app.rovo` metadata due 2027-01-05)                  | NOT STARTED                                             |
 
 ## Documents not yet written
 

@@ -15,24 +15,34 @@ domain (pure)                       — no @forge/*, no node:*, no I/O, no clock
 - `domain/` is deterministic and unit-testable without Forge: `shared` (Result, DomainError, dates,
   money, hashing, ids), `commitments` (entity, rules, lifecycle), `forecast` (evaluation engine,
   exposure), `audit`.
-- `application/` (Slice 2+) defines ports (`CommitmentRepository`, `Clock`, `AuditLog`, `JiraReader`,
-  `QueuePublisher`) and use cases that orchestrate domain + ports. Authorization is checked here.
-- `infrastructure/` and `functions/` hold the only code that imports `@forge/*`. Handlers parse and
-  validate input, call one use case, and map errors. No business rules in handlers or UI.
-- `console.*` is an ESLint error except in `src/functions/**` (structured logging is added in Slice 2).
+- `application/` defines the ports (`src/application/ports.ts`) and the use cases that orchestrate domain +
+  ports: ledger, audit history, recompute/sweep, acceptance, settings, re-evaluate/preview, and the
+  transport-neutral `handleApiRequest` ([API_USE_CASES.md](API_USE_CASES.md)). Authorization is checked
+  here, on every call. `persistChange` is the only way a commitment row changes (audit outbox, [ADR 0006](adr/0006-audit-outbox-no-transactions.md)).
+- `infrastructure/` holds the adapters: `forge-sql/` (`SqlExecutor` seam over `@forge/sql`, row reader/mappers,
+  one repository per port), `jira/` (editor-group and admin lookups), and `not-connected.ts` (honest
+  stand-ins for integrations later slices deliver). `functions/` holds the composition root (`deps.ts`),
+  the UI resolver, and the scheduled/queue handlers. Only these import `@forge/*` (the UI imports
+  `@forge/react` and `@forge/bridge`). Handlers parse, call one use case and map errors; no business rules.
+- `frontend/` is UI Kit (`@forge/react`). It calls the resolver through `invoke`, imports only _types_ from
+  `application/`, and never touches SQL or computes a status or permission. `view-model.ts` holds the
+  pure presentation helpers (labels, money text <-> minor units) and is unit-tested.
+- `console.*` is an ESLint error except in `src/functions/**`; the one logger (`createLogger`) drops
+  sensitive keys (arr, email, note, title, token, ...) even if a caller passes them.
 
 ## Runtime topology (Forge only)
 
-| Module                                                                                                                     | Purpose                                            | Status                            |
-| -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | --------------------------------- |
-| `sql` (mysql)                                                                                                              | Source of truth                                    | Built (schema)                    |
-| `trigger` installed/upgraded → `migration-enqueue` → queue `schema-migration-queue` → `consumer` → `migration-run` (900 s) | Run versioned migrations off the request path      | Built; **not run on a real site** |
-| `scheduledTrigger` daily → `daily-reconciliation`                                                                          | Re-enqueue migration (and later: evaluation sweep) | Built (migration part)            |
-| Jira issue/version triggers → evaluation queue                                                                             | Re-evaluate on delivery change                     | Slice 4                           |
-| `jira:globalPage`, `jira:issueContext`                                                                                     | Ledger (Slice 2) and issue panel (Slice 3)         | Slice 2-3                         |
-| `jira:entityProperty`, `jira:workflowValidator`                                                                            | JQL index, optional guard                          | Slice 5                           |
-| `jiraServiceManagement:portalRequestDetailPanel`                                                                           | Customer acceptance                                | Slice 6                           |
-| `rovo:agent`, `action`, `rovo:mcp`                                                                                         | Secondary integration                              | Slice 8                           |
+| Module                                                                                                                     | Purpose                                                              | Status                                                |
+| -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------- |
+| `sql` (mysql)                                                                                                              | Source of truth                                                      | Built (schema + repositories; not run on a real site) |
+| `trigger` installed/upgraded → `migration-enqueue` → queue `schema-migration-queue` → `consumer` → `migration-run` (900 s) | Run versioned migrations off the request path                        | Built; **not run on a real site**                     |
+| `scheduledTrigger` daily → `daily-reconciliation`                                                                          | Re-enqueue migration, then the sweep (outbox repair + re-evaluation) | Built; sweep not run live                             |
+| Jira issue/version triggers → evaluation queue                                                                             | Re-evaluate on delivery change                                       | Slice 4                                               |
+| `jira:globalPage` (+ function `kept-resolver`)                                                                             | Ledger UI (list, detail, create/edit, history, settings)             | Built; **not rendered on a real site**                |
+| `jira:issueContext`                                                                                                        | Issue panel                                                          | Slice 3                                               |
+| `jira:entityProperty`, `jira:workflowValidator`                                                                            | JQL index, optional guard                                            | Slice 5                                               |
+| `jiraServiceManagement:portalRequestDetailPanel`                                                                           | Customer acceptance                                                  | Slice 6                                               |
+| `rovo:agent`, `action`, `rovo:mcp`                                                                                         | Secondary integration                                                | Slice 8                                               |
 
 ## Cross-cutting rules
 

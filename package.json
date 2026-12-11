@@ -21,13 +21,19 @@
     "verify": "npm run format:check && npm run lint && npm run typecheck && npm test"
   },
   "dependencies": {
+    "@forge/api": "8.6.0",
+    "@forge/bridge": "7.5.0",
     "@forge/events": "3.0.12",
-    "@forge/sql": "4.0.12"
+    "@forge/react": "12.6.1",
+    "@forge/resolver": "2.0.2",
+    "@forge/sql": "4.0.12",
+    "react": "18.3.1"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@forge/cli": "16.1.0",
     "@types/node": "22.20.7",
+    "@types/react": "18.3.32",
     "@vitest/coverage-v8": "5.1.2",
     "eslint": "10.16.0",
     "eslint-config-prettier": "10.1.9",

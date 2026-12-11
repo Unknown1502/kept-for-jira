@@ -1,0 +1,57 @@
+# Application API and use cases (Slice 2)
+
+One transport-neutral entry point, `handleApiRequest(deps, caller, name, payload)`
+(`src/application/api.ts`), is called by the UI resolver (`src/functions/resolver.ts`). The UI calls it
+through `@forge/bridge` `invoke(name, payload)`.
+
+## Rules every call follows
+
+- **Identity** is the Forge invocation context's `accountId`. It is passed as `caller`, never read from the
+  payload. No identity, role, permission or "isEditor" field in a payload is ever consulted (tested).
+- **No caller -> no access**, even to reads (`FORBIDDEN`).
+- Payloads are `unknown` and shape-checked here (`id` string <= 64, `expectedRowVersion` integer >= 1).
+  Business validation lives in the domain and returns `VALIDATION_FAILED` with the offending `field`.
+- Responses are `{ ok: true, data }` or `{ ok: false, error: { code, message, field } }`. An unexpected
+  exception becomes `INTERNAL` with a generic message; details go to the redacting logger only.
+- Unknown function names (including `__proto__`, `constructor`) -> `UNKNOWN_FUNCTION`.
+
+## Functions
+
+| Function                                                                                         | Who                    | What                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `whoAmI`                                                                                         | any signed-in user     | `isEditor`, `isAdmin`, display `currency`/`timeZone`. Used only to decide which buttons to show.                                                                               |
+| `listCommitments` `{preset, ownerAccountId, customerKey, sortBy, direction, limit<=100, offset}` | any signed-in user     | Deterministic order (sort key, then `id`). Editors also get `exposure`; ARR present only for editors.                                                                          |
+| `getCommitment` `{id}`                                                                           | any signed-in user     | Detail, active links, latest evaluation reason codes, history. ARR/description/contract ref and audit payloads: editors only.                                                  |
+| `getAuditHistory` `{id, limit<=200}`                                                             | any signed-in user     | Most recent events, oldest first, including a not-yet-copied outbox event. Non-editors: type, actor, time only.                                                                |
+| `createCommitment` `{commitment}`                                                                | editor                 | Creates a DRAFT; audit `COMMITMENT_CREATED` with the row.                                                                                                                      |
+| `updateCommitment` `{id, expectedRowVersion, patch, reason?}`                                    | editor                 | Edit. Changing the due date, grace days, ARR, title or customer of an open commitment is a renegotiation and needs a `reason`; the previous values stay in the audit `before`. |
+| `activateCommitment` `{id, expectedRowVersion}`                                                  | editor                 | DRAFT -> ACTIVE, requests recompute.                                                                                                                                           |
+| `renegotiateCommitment` `{id, expectedRowVersion, newDueDate, reason, newGraceDays?}`            | editor                 | Moves the date; reason mandatory; original date preserved in `before`.                                                                                                         |
+| `waiveCommitment` `{id, expectedRowVersion, reason}`                                             | editor                 | Deactivates. **There is no archive/delete**: the domain has no archive state and history must survive, so waiving is the deactivation path (UI label "Waive").                 |
+| `previewEvaluation` `{id}`                                                                       | editor                 | Read-only `evaluate()`; stores nothing, notifies nobody.                                                                                                                       |
+| `reevaluateCommitment` `{id}`                                                                    | editor                 | Same idempotent pipeline as the sweep (`recomputeCommitment`).                                                                                                                 |
+| `getSettings` / `updateSettings` `{settings}`                                                    | **Jira administrator** | Editor group, time zone, currency, watch margin, unplanned window. Audited (`SETTINGS_CHANGED`). Bootstraps the editor group.                                                  |
+
+Link/unlink exist as use cases (`linkIssue`, `unlinkIssue`) but are **not** exposed yet: resolving an issue
+needs the Jira adapter (Slice 3). The detail screen shows existing links read-only.
+
+## Errors
+
+`VALIDATION_FAILED`, `INVALID_TRANSITION`, `INVARIANT_VIOLATION`, `REASON_REQUIRED`, `IMMUTABLE_IN_STATE`,
+`FORBIDDEN`, `NOT_FOUND`, `CONFLICT` (stale `expectedRowVersion` or an unsettled earlier audit event),
+`DEPENDENCY_FAILED`, `INTERNAL`, `UNKNOWN_FUNCTION`.
+
+## Authorization model
+
+See [SECURITY_AND_PRIVACY.md](SECURITY_AND_PRIVACY.md). In short: editors = members of the Jira group an
+administrator names in settings; admins = holders of the Jira "Administer Jira" permission; everyone else
+who can open the app is a reader. Lookups run as the invoking user, answer only for that user, are
+memoised per invocation, and **fail closed** (any error, an unset group or an unexpected response means
+"not an editor").
+
+## Audit
+
+Every commitment change writes its audit event atomically with the change (ADR 0006): actor, commitment id,
+type, `before`/`after` (including the original and the revised due date on renegotiation), timestamp,
+correlation id, and the reason inside `after` where one is required. Failed, forbidden, invalid and
+conflicting calls write nothing.

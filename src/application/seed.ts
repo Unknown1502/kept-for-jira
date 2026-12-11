@@ -4,7 +4,7 @@ import { deterministicUuid } from '../domain/shared/ids';
 import { ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
 import type { Caller, Deps } from './ports';
-import { appendAudit, requireEditor } from './support';
+import { persistChange, requireEditor } from './support';
 
 /** Synthetic scenario "Northwind Analytics" (research PDF, section 15). All names are fictional. */
 interface SeedRow {
@@ -104,14 +104,16 @@ export async function seedDemoScenario(
       at: deps.clock.now(),
     });
     if (!active.ok) return active;
-    await deps.commitments.insert(active.value.commitment);
-    await appendAudit(deps, {
-      commitmentId: id,
-      type: 'COMMITMENT_CREATED',
-      actor: caller.accountId,
-      before: null,
-      after: { ref: row.ref, synthetic: true },
-      correlationId: deps.ids(),
+    await persistChange(deps, {
+      commitment: active.value.commitment,
+      expectedRowVersion: null,
+      audit: {
+        type: 'COMMITMENT_CREATED',
+        actor: caller.accountId,
+        before: null,
+        after: { ref: row.ref, synthetic: true },
+        correlationId: deps.ids(),
+      },
     });
     created.push(row.ref);
   }

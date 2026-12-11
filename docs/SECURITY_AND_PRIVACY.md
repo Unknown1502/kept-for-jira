@@ -2,20 +2,37 @@
 
 Controls are requirements from the master prompt. "Status" says whether it exists **today**.
 
-| Control                                                                                                               | Status                                                                          |
-| --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| Authorization enforced in backend services, never only in UI                                                          | Planned — Slice 2 (no resolvers exist yet)                                      |
-| Editor-group check server-side on every ARR / commercial read or write                                                | Planned — Slice 2                                                               |
-| ARR omitted entirely (not masked) from responses for non-editors                                                      | Planned — Slice 2                                                               |
-| Identity from Forge context only; never trust client account ids                                                      | Planned — Slice 2 / 6                                                           |
-| `asUser` for reads that must honour Jira permissions; `asApp` only for app-owned writes after an explicit authz check | Planned — Slice 3                                                               |
-| Minimal OAuth scopes; only for implemented modules                                                                    | In effect: manifest declares **no scopes** today                                |
-| No egress / no external services                                                                                      | Enforced by manifest contract test                                              |
-| Untrusted input validated at the boundary; domain validators accept `unknown` and cannot throw on bad data            | Built (domain)                                                                  |
-| Append-only audit with actor, correlation id, before/after                                                            | Built (domain `createAuditEvent`, table); persistence in Slice 2                |
-| No secrets in source; synthetic demo fixtures only                                                                    | In effect (`.gitignore` excludes `.env*`, keys)                                 |
-| Logs never contain ARR, contract text, emails, notes or tokens; correlation ids                                       | Planned — logger in Slice 2 (currently only a non-sensitive migration log line) |
-| Money as integer minor units; overflow is an error                                                                    | Built                                                                           |
+| Control                                                                                                               | Status                                                                                                                                            |
+| --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Authorization enforced in backend services, never only in UI                                                          | **Built** - `requireEditor` / `requireAdmin` in every use case; UI only hides buttons (tests: `tests/security/authorization.test.ts`)             |
+| Editor-group check server-side on every ARR / commercial read or write                                                | **Built** - group named in settings, membership read from Jira as the invoking user; **not run against a live site**                              |
+| ARR omitted entirely (not masked) from responses for non-editors                                                      | **Built** - allowlist `toView`; also absent from history payloads, exposure, errors and logs (mutation-tested)                                    |
+| Identity from Forge context only; never trust client account ids                                                      | **Built** - resolver passes `context.accountId`; payload identity/role fields are ignored; the authorizer answers only for the invoker            |
+| Fail closed                                                                                                           | **Built** - no identity, unset editor group, Jira error or malformed Jira answer all mean "not an editor"; an admin-check error means "not admin" |
+| Admin-only settings (editor group, time zone, currency, thresholds)                                                   | **Built** - Jira "Administer Jira" via `mypermissions`; bootstraps the editor group; every change audited                                         |
+| `asUser` for reads that must honour Jira permissions; `asApp` only for app-owned writes after an explicit authz check | Identity lookups use `asUser`; Jira delivery reads and writes are Slice 3/4 (not connected)                                                       |
+| Minimal OAuth scopes; only for implemented modules                                                                    | In effect: `read:jira-user`, `read:jira-work` only (no write scopes; contract-tested). Granular equivalents not used                              |
+| No egress / no external services                                                                                      | Enforced by manifest contract test                                                                                                                |
+| Untrusted input validated at the boundary; validators accept `unknown` and cannot throw on bad data                   | Built (domain + `api.ts` payload checks + row reader)                                                                                             |
+| Append-only audit with actor, correlation id, before/after                                                            | **Built** - atomic with the change via the outbox ([ADR 0006](adr/0006-audit-outbox-no-transactions.md)); no UPDATE/DELETE path                   |
+| No secrets in source; synthetic demo fixtures only                                                                    | In effect (`.gitignore` excludes `.env*`, keys)                                                                                                   |
+| Logs never contain ARR, contract text, emails, notes or tokens; correlation ids                                       | **Built** - one logger drops sensitive keys; callers pass only ids/codes; SQL errors never forward the driver message                             |
+| Money as integer minor units; overflow is an error                                                                    | Built (BIGINT travels as a string)                                                                                                                |
+
+## Authorization model
+
+| Role               | How it is decided (server side)                                                                        | Can                                                                                                                                |
+| ------------------ | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Reader             | Any signed-in Jira user who can open the app page                                                      | List/open commitments (operational fields only), see history type/actor/time, no ARR/payloads                                      |
+| Commitment Editor  | Member of the Jira group stored in setting `editor_group` (name or id, case-insensitive)               | Everything a reader can, plus ARR, contract reference, notes, history payloads, create/edit/activate/renegotiate/waive/re-evaluate |
+| Jira administrator | Holds the "Administer Jira" global permission (`GET /rest/api/3/mypermissions?permissions=ADMINISTER`) | Read/change settings (and so name the editor group)                                                                                |
+| Customer (JSM)     | Reporter of the stored JSM request (Slice 6)                                                           | Confirm / report a gap on their own request only                                                                                   |
+
+Until an administrator sets `editor_group`, **nobody** is an editor. Lookups use `asUser` for the invoking
+user, `user/groups?accountId=` and `mypermissions`; scopes `read:jira-user`, `read:jira-work`. The
+documentation for both endpoints was read on 2026-12-12; **neither has been called on a live site**, and
+"Browse users and groups" being granted to ordinary users is an assumption (if it is not, every user is a
+reader and the admin must widen that permission - the failure is closed, not open).
 
 ## Data classification
 
@@ -25,5 +42,17 @@ whitelisted projection (ADR 0004). Evaluations store compact input snapshots (is
 
 ## Dependency posture
 
-`npm audit --omit=dev`: 2 moderate (transitive `glob`/`minimatch` via the Forge CLI tree, not bundled
-into the app). Tracked; not silenced.
+`npm audit --omit=dev` (2026-12-12): **15 vulnerabilities (7 moderate, 8 high), all transitive.**
+
+- The 8 high trace to one advisory: `prosemirror-view` (paste handling XSS) via `@atlaskit/editor-prosemirror`
+  -> `@atlaskit/adf-schema` -> `@forge/react` and `@forge/bridge` (our direct dependencies, the UI Kit runtime).
+  Kept has **no rich-text editor and renders no ADF**; it uses only UI Kit primitives, so the vulnerable
+  paste path is not reachable from our code. There is no fixed version we can adopt; `npm audit fix --force`
+  would downgrade Forge packages across a major version. Decision: accepted and **tracked**, re-check on each
+  Forge package bump.
+- The 7 moderate are `glob`/`minimatch` and `cheerio`/`css-what` inside Forge tooling (`@forge/cli`,
+  `@forge/manifest`), not bundled into the app.
+
+Nothing is silenced (`npm audit` still reports them). No dependency was added for convenience: the new
+runtime dependencies are exactly the Forge packages the platform requires (`@forge/api`, `@forge/resolver`,
+`@forge/react`, `@forge/bridge`) and `react` (required by `@forge/react`), all pinned.
