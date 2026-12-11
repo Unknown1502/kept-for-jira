@@ -1,0 +1,274 @@
+import type { AuditEvent } from '../domain/audit/audit-event';
+import type { Commitment, LifecycleState } from '../domain/commitments/commitment.entity';
+import type { DeliveryFacts, EvaluationStatus, LinkRole } from '../domain/forecast/forecast.types';
+import type { EvaluationOutcome } from '../domain/forecast/evaluation-outcome';
+import type { DateOnly, IsoInstant } from '../domain/shared/dates';
+import type { IdGenerator } from '../domain/shared/ids';
+
+/**
+ * Ports: everything the application layer needs from the outside world. Forge SQL, Jira, JSM and
+ * the queue implement these in `infrastructure/`; tests use in-memory fakes. Compare-and-set
+ * results (not locks) are the concurrency primitive: a lost race returns CONFLICT, never overwrites.
+ */
+export type CasResult = 'OK' | 'CONFLICT' | 'NOT_FOUND';
+export type LogFields = Readonly<Record<string, string | number | boolean | null>>;
+
+export interface Clock {
+  now(): IsoInstant;
+  /** Calendar day in the installation time zone. */
+  today(): DateOnly;
+}
+
+/** Structured logger. Callers must pass only safe, non-sensitive fields (never ARR, text, emails). */
+export interface Logger {
+  info(event: string, fields: LogFields): void;
+  warn(event: string, fields: LogFields): void;
+  error(event: string, fields: LogFields): void;
+}
+
+export interface Authorizer {
+  /** True when the account belongs to the configured Commitment Editors group. */
+  isEditor(accountId: string): Promise<boolean>;
+}
+
+export interface CommitmentLink {
+  readonly commitmentId: string;
+  readonly issueId: string;
+  readonly issueKey: string;
+  readonly role: LinkRole;
+  readonly createdAt: IsoInstant;
+  readonly createdBy: string;
+  readonly removedAt: IsoInstant | null;
+  readonly removedBy: string | null;
+}
+
+export interface CommitmentFilter {
+  readonly lifecycle?: readonly LifecycleState[];
+  readonly riskStatus?: readonly EvaluationStatus[];
+  readonly ownerAccountId?: string;
+  readonly customerKey?: string;
+  readonly dueFrom?: DateOnly;
+  readonly dueTo?: DateOnly;
+  readonly includeSynthetic?: boolean;
+}
+
+export type SortKey = 'dueDate' | 'customerName' | 'riskStatus' | 'updatedAt';
+
+export interface PageRequest {
+  readonly limit: number;
+  readonly offset: number;
+  readonly sortBy: SortKey;
+  readonly direction: 'asc' | 'desc';
+}
+
+export interface Page<T> {
+  readonly items: readonly T[];
+  readonly total: number;
+}
+
+export interface CommitmentRepository {
+  /** Fails if the id exists (primary key). */
+  insert(commitment: Commitment): Promise<void>;
+  getById(id: string): Promise<Commitment | null>;
+  /** Writes `next` only if the stored row_version equals `expectedRowVersion`. */
+  update(next: Commitment, expectedRowVersion: number): Promise<CasResult>;
+  /** Cache write by the evaluation use case only; does not bump row_version. */
+  setRiskStatus(id: string, expected: EvaluationStatus, next: EvaluationStatus): Promise<CasResult>;
+  list(filter: CommitmentFilter, page: PageRequest): Promise<Page<Commitment>>;
+  /** Keyset pagination over open commitments for the daily sweep. */
+  listOpen(afterId: string | null, limit: number): Promise<readonly Commitment[]>;
+}
+
+export interface LinkRepository {
+  /** Idempotent: re-adding an active link is a no-op returning the existing row. */
+  add(link: CommitmentLink): Promise<CommitmentLink>;
+  /** Soft removal. Returns false if there was no active link. */
+  remove(commitmentId: string, issueId: string, by: string, at: IsoInstant): Promise<boolean>;
+  listActive(commitmentId: string): Promise<readonly CommitmentLink[]>;
+  commitmentIdsForIssue(issueId: string): Promise<readonly string[]>;
+}
+
+export interface StoredEvaluation {
+  readonly id: string;
+  readonly commitmentId: string;
+  readonly computedAt: IsoInstant;
+  readonly forecastP50: DateOnly | null;
+  readonly forecastP85: DateOnly | null;
+  readonly forecastDate: DateOnly | null;
+  readonly slackDays: number | null;
+  readonly status: EvaluationStatus;
+  readonly method: string;
+  readonly inputsHash: string;
+  readonly errorCode: string | null;
+  readonly errorDetail: string | null;
+  readonly snapshotJson: string;
+}
+
+export interface EvaluationRepository {
+  /** Idempotent on `id` (deterministic from commitment + inputs hash). */
+  append(evaluation: StoredEvaluation): Promise<void>;
+  latest(commitmentId: string): Promise<StoredEvaluation | null>;
+  latestFor(commitmentIds: readonly string[]): Promise<ReadonlyMap<string, StoredEvaluation>>;
+}
+
+export interface AuditRepository {
+  /**
+   * Append-only. There is deliberately no update or delete. Idempotent on `id`: re-appending an
+   * existing id is a no-op (INSERT IGNORE), which makes replayed events safe.
+   */
+  append(event: AuditEvent): Promise<void>;
+  listByCommitment(commitmentId: string, limit: number): Promise<readonly AuditEvent[]>;
+}
+
+export interface NotificationKey {
+  readonly commitmentId: string;
+  readonly fromStatus: EvaluationStatus;
+  readonly toStatus: EvaluationStatus;
+  readonly onDate: DateOnly;
+}
+
+/** CLAIMED: this worker must send. ALREADY_SENT / IN_PROGRESS: another delivery owns it. */
+export type ClaimResult = 'CLAIMED' | 'ALREADY_SENT' | 'IN_PROGRESS' | 'EXHAUSTED';
+
+export interface NotificationLedger {
+  /** Atomically inserts a PENDING row, or reclaims a FAILED / expired-lease one. */
+  claim(
+    key: NotificationKey,
+    now: IsoInstant,
+    options: { readonly leaseSeconds: number; readonly maxAttempts: number },
+  ): Promise<ClaimResult>;
+  markSent(key: NotificationKey, commentId: string | null, now: IsoInstant): Promise<void>;
+  markFailed(key: NotificationKey, now: IsoInstant): Promise<void>;
+}
+
+export type AcceptanceState =
+  'PENDING_REQUEST' | 'REQUESTED' | 'CONFIRMED' | 'GAP_REPORTED' | 'REQUEST_FAILED';
+
+export interface Acceptance {
+  readonly id: string;
+  readonly commitmentId: string;
+  readonly deliveryCycle: number;
+  readonly jsmRequestKey: string | null;
+  readonly jsmRequestId: string | null;
+  /** Reporter of the JSM request, read back from JSM. The only identity allowed to decide. */
+  readonly customerAccountId: string | null;
+  readonly state: AcceptanceState;
+  readonly decidedBy: string | null;
+  readonly decidedAt: IsoInstant | null;
+  readonly note: string | null;
+  readonly lastErrorCode: string | null;
+  readonly createdAt: IsoInstant;
+  readonly updatedAt: IsoInstant;
+}
+
+export interface AcceptanceRepository {
+  /** Unique on (commitment, delivery cycle): returns the existing row when it already exists. */
+  createIfAbsent(acceptance: Acceptance): Promise<{ created: boolean; acceptance: Acceptance }>;
+  getByCommitmentCycle(commitmentId: string, cycle: number): Promise<Acceptance | null>;
+  getByRequestKey(requestKey: string): Promise<Acceptance | null>;
+  /** Writes `next` only if the stored state equals `expectedState`. */
+  update(next: Acceptance, expectedState: AcceptanceState): Promise<CasResult>;
+}
+
+export interface SettingsRepository {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, actor: string, at: IsoInstant): Promise<void>;
+}
+
+/** Reads current Jira facts. Implementations return UNAVAILABLE facts for expected failures. */
+export interface DeliveryFactsProvider {
+  read(links: readonly CommitmentLink[]): Promise<DeliveryFacts>;
+}
+
+export interface IssueDirectory {
+  /** Resolves a key *as the calling user*, so Jira permissions decide what may be linked. */
+  resolve(
+    asAccountId: string,
+    issueKey: string,
+  ): Promise<
+    | { readonly ok: true; readonly issueId: string; readonly issueKey: string }
+    | { readonly ok: false; readonly reason: 'NOT_FOUND' | 'PERMISSION_DENIED' | 'FETCH_FAILED' }
+  >;
+}
+
+export interface OwnerNotification {
+  readonly commitmentId: string;
+  readonly ownerAccountId: string;
+  /** Issue to comment on; null when the commitment has no linked work (e.g. UNPLANNED). */
+  readonly issueKey: string | null;
+  readonly title: string;
+  readonly fromStatus: EvaluationStatus;
+  readonly toStatus: EvaluationStatus;
+  readonly explanation: string;
+  readonly nextAction: string;
+  readonly forecastDate: DateOnly | null;
+  readonly dueDate: DateOnly;
+}
+
+export interface OwnerNotifier {
+  /** Posts an in-Jira comment that @mentions the owner. Must not include ARR. */
+  notifyOwner(notification: OwnerNotification): Promise<{ commentId: string | null }>;
+}
+
+/** Minimal derived entity property (`kept-commitments`): only what JQL needs, never ARR. */
+export interface KeptIssueProperty {
+  readonly activeCount: number;
+  readonly earliestDueDate: DateOnly | null;
+  readonly worstStatus: EvaluationStatus | null;
+}
+
+export interface IssuePropertyWriter {
+  /** `null` clears the property. Must be idempotent. */
+  write(issueId: string, value: KeptIssueProperty | null): Promise<void>;
+}
+
+export interface AcceptanceRequestInput {
+  readonly commitmentId: string;
+  readonly deliveryCycle: number;
+  readonly title: string;
+  readonly dueDate: DateOnly;
+  readonly deliveredOn: DateOnly | null;
+  readonly customerKey: string;
+}
+
+export interface AcceptanceGateway {
+  /**
+   * Creates the JSM request on behalf of the mapped customer and returns its reporter. Must be
+   * idempotent on (commitmentId, deliveryCycle): if a request for that pair already exists it is
+   * returned instead of creating a second one (a crash can follow creation, before we record it).
+   */
+  createRequest(
+    input: AcceptanceRequestInput,
+  ): Promise<{ requestKey: string; requestId: string; reporterAccountId: string }>;
+}
+
+export interface RecomputeQueue {
+  enqueue(commitmentId: string, reason: string): Promise<void>;
+}
+
+export interface Deps {
+  readonly clock: Clock;
+  readonly ids: IdGenerator;
+  readonly logger: Logger;
+  readonly authorizer: Authorizer;
+  readonly commitments: CommitmentRepository;
+  readonly links: LinkRepository;
+  readonly evaluations: EvaluationRepository;
+  readonly audit: AuditRepository;
+  readonly notifications: NotificationLedger;
+  readonly acceptances: AcceptanceRepository;
+  readonly settings: SettingsRepository;
+  readonly facts: DeliveryFactsProvider;
+  readonly issues: IssueDirectory;
+  readonly notifier: OwnerNotifier;
+  readonly issueProperties: IssuePropertyWriter;
+  readonly acceptanceGateway: AcceptanceGateway;
+  readonly queue: RecomputeQueue;
+}
+
+/** Identity comes from the Forge invocation context, never from a request payload. */
+export interface Caller {
+  readonly accountId: string;
+}
+
+export type { EvaluationOutcome };

@@ -1,4 +1,5 @@
 import { validationError } from './domain-error';
+import { sha256Hex } from './hash';
 import { err, ok } from './result';
 import type { Result } from './result';
 
@@ -22,3 +23,14 @@ export function parseUuid(input: string, field = 'id'): Result<Uuid> {
 
 /** Produced by infrastructure (crypto.randomUUID); the domain only validates what it is given. */
 export type IdGenerator = () => string;
+
+/**
+ * Stable id derived from a seed (name-based, SHA-256). Used where the same logical record must get
+ * the same id on every attempt (idempotent evaluation/audit rows, seeded demo data), so a replayed
+ * event cannot create a second row.
+ */
+export function deterministicUuid(seed: string): Uuid {
+  const hex = sha256Hex(seed);
+  const variant = ((Number.parseInt(hex.slice(16, 18), 16) & 0x3f) | 0x80).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(18, 20)}-${hex.slice(20, 32)}` as Uuid;
+}

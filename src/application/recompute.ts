@@ -1,0 +1,269 @@
+import { isOpenLifecycleState } from '../domain/commitments/commitment.entity';
+import type { Commitment } from '../domain/commitments/commitment.entity';
+import { transition } from '../domain/commitments/commitment.lifecycle';
+import { evaluate } from '../domain/forecast/evaluation-outcome';
+import type { EvaluationOutcome } from '../domain/forecast/evaluation-outcome';
+import type { DeliveryFacts, EvaluationStatus } from '../domain/forecast/forecast.types';
+import { deterministicUuid } from '../domain/shared/ids';
+import { conflict, dependencyFailed, notFound } from '../domain/shared/domain-error';
+import { err, ok } from '../domain/shared/result';
+import type { Result } from '../domain/shared/result';
+import { ensureAcceptanceRequested } from './acceptance-request';
+import { syncIssueProperty } from './issue-property-sync';
+import type { CommitmentLink, Deps } from './ports';
+import { appendAudit, loadForecastConfig, toStoredEvaluation } from './support';
+
+const SYSTEM_ACTOR = 'system:kept';
+const NOTIFY_ON: readonly EvaluationStatus[] = ['AT_RISK', 'BREACHED', 'UNPLANNED'];
+const LEASE_SECONDS = 300;
+const MAX_NOTIFY_ATTEMPTS = 5;
+const MAX_CAS_RETRIES = 2;
+
+export type NotificationOutcome = 'SENT' | 'DEDUPED' | 'NOT_NEEDED' | 'EXHAUSTED' | 'IN_PROGRESS';
+
+export type RecomputeResult =
+  | { readonly kind: 'SKIPPED'; readonly reason: 'NOT_OPEN' }
+  | {
+      readonly kind: 'EVALUATED';
+      readonly outcome: EvaluationOutcome;
+      readonly notification: NotificationOutcome;
+      readonly lifecycleChanged: boolean;
+    };
+
+export interface RecomputeRequest {
+  readonly commitmentId: string;
+  readonly trigger: string;
+  readonly correlationId: string;
+}
+
+async function readFacts(
+  deps: Deps,
+  links: readonly CommitmentLink[],
+  correlationId: string,
+): Promise<DeliveryFacts> {
+  try {
+    return await deps.facts.read(links);
+  } catch {
+    // Never fall back to a healthy status: an unreadable Jira yields UNKNOWN with a reason.
+    deps.logger.error('recompute.facts_failed', { correlationId });
+    return {
+      outcome: 'UNAVAILABLE',
+      fetchedAt: deps.clock.now(),
+      reason: 'FETCH_FAILED',
+      detail: 'Jira delivery facts could not be read.',
+    };
+  }
+}
+
+function notificationIssueKey(links: readonly CommitmentLink[]): string | null {
+  const sorted = [...links].sort((a, b) => a.issueKey.localeCompare(b.issueKey));
+  return (sorted.find((l) => l.role === 'PRIMARY') ?? sorted[0])?.issueKey ?? null;
+}
+
+/**
+ * Re-reads Jira, evaluates, and applies the result. Designed to be run any number of times, by any
+ * number of concurrent workers, for the same event:
+ *  - the previous status is the last *stored evaluation*, and the evaluation row (the commit point)
+ *    is written last, so a crash anywhere before it is simply redone on retry;
+ *  - the notification ledger's unique (commitment, from, to, day) claim means a transition is
+ *    announced at most once no matter how often it is replayed;
+ *  - evaluation and audit rows use deterministic ids, so a replay inserts nothing new.
+ */
+export async function recomputeCommitment(
+  deps: Deps,
+  request: RecomputeRequest,
+): Promise<Result<RecomputeResult>> {
+  const { commitmentId, correlationId } = request;
+  const initial = await deps.commitments.getById(commitmentId);
+  if (initial === null) return err(notFound('Commitment'));
+  if (!isOpenLifecycleState(initial.lifecycleState)) {
+    return ok({ kind: 'SKIPPED', reason: 'NOT_OPEN' });
+  }
+
+  const links = await deps.links.listActive(commitmentId);
+  const [facts, config, latest] = await Promise.all([
+    readFacts(deps, links, correlationId),
+    loadForecastConfig(deps),
+    deps.evaluations.latest(commitmentId),
+  ]);
+
+  const evaluated = evaluate({
+    commitment: initial,
+    facts,
+    clock: { today: deps.clock.today(), now: deps.clock.now() },
+    config,
+    previousStatus: latest?.status ?? 'UNKNOWN',
+    previousForecastDate: latest?.forecastDate ?? null,
+  });
+  if (!evaluated.ok) return evaluated;
+  const outcome = evaluated.value;
+  const to = outcome.newStatus;
+  const from = outcome.previousStatus;
+
+  // 1. Announce a worsening transition at most once (gate: notification ledger).
+  let notification: NotificationOutcome = 'NOT_NEEDED';
+  if (outcome.statusChanged && NOTIFY_ON.includes(to)) {
+    const key = { commitmentId, fromStatus: from, toStatus: to, onDate: deps.clock.today() };
+    const claim = await deps.notifications.claim(key, deps.clock.now(), {
+      leaseSeconds: LEASE_SECONDS,
+      maxAttempts: MAX_NOTIFY_ATTEMPTS,
+    });
+    if (claim === 'CLAIMED') {
+      try {
+        const sent = await deps.notifier.notifyOwner({
+          commitmentId,
+          ownerAccountId: initial.ownerAccountId,
+          issueKey: notificationIssueKey(links),
+          title: initial.title,
+          fromStatus: from,
+          toStatus: to,
+          explanation: outcome.explanation,
+          nextAction: outcome.requiredNextAction,
+          forecastDate: outcome.forecastDate,
+          dueDate: outcome.dueDate,
+        });
+        await deps.notifications.markSent(key, sent.commentId, deps.clock.now());
+        notification = 'SENT';
+      } catch {
+        await deps.notifications.markFailed(key, deps.clock.now());
+        deps.logger.error('notification.failed', { commitmentId, correlationId });
+        // Not committing the evaluation means the retry sees the same transition and re-claims.
+        return err(dependencyFailed('The owner notification could not be sent.'));
+      }
+    } else if (claim === 'IN_PROGRESS') {
+      return err(conflict('Another worker is sending this notification; retry later.'));
+    } else if (claim === 'ALREADY_SENT') {
+      notification = 'DEDUPED';
+    } else {
+      notification = 'EXHAUSTED';
+      deps.logger.error('notification.exhausted', { commitmentId, correlationId });
+      await appendAudit(deps, {
+        commitmentId,
+        type: 'NOTIFICATION_FAILED',
+        actor: SYSTEM_ACTOR,
+        before: { status: from },
+        after: { status: to },
+        correlationId,
+      });
+    }
+  }
+
+  // 2. Commit point: the evaluation row (idempotent id) and the transition's audit event.
+  if (latest?.inputsHash !== outcome.evaluation.inputsHash || outcome.statusChanged) {
+    const evalId = deterministicUuid(`evaluation:${commitmentId}:${outcome.evaluation.inputsHash}`);
+    await deps.evaluations.append(toStoredEvaluation(evalId, outcome));
+  }
+  if (outcome.statusChanged) {
+    const auditId = deterministicUuid(
+      `risk:${commitmentId}:${outcome.evaluation.inputsHash}:${from}:${to}`,
+    );
+    await appendAudit(deps, {
+      id: auditId,
+      commitmentId,
+      type: 'RISK_STATUS_CHANGED',
+      actor: SYSTEM_ACTOR,
+      before: { status: from, forecastDate: outcome.previousForecastDate },
+      after: {
+        status: to,
+        forecastDate: outcome.forecastDate,
+        reasonCodes: outcome.reasonCodes,
+        trigger: request.trigger,
+      },
+      correlationId,
+    });
+  }
+
+  // 3. Lifecycle: Jira Done detects delivery but never fulfils the promise.
+  let current: Commitment = initial;
+  let lifecycleChanged = false;
+  for (let attempt = 0; attempt <= MAX_CAS_RETRIES; attempt += 1) {
+    const event =
+      to === 'DELIVERED' && current.lifecycleState === 'ACTIVE'
+        ? ({ type: 'DELIVERY_DETECTED', actor: SYSTEM_ACTOR, at: deps.clock.now() } as const)
+        : null;
+    if (event === null) break;
+    const moved = transition(current, event);
+    if (!moved.ok) return moved;
+    const cas = await deps.commitments.update(moved.value.commitment, current.rowVersion);
+    if (cas === 'OK') {
+      await appendAudit(deps, {
+        commitmentId,
+        type: moved.value.auditType,
+        actor: SYSTEM_ACTOR,
+        before: moved.value.before,
+        after: moved.value.after,
+        correlationId,
+      });
+      current = moved.value.commitment;
+      lifecycleChanged = true;
+      break;
+    }
+    const reloaded = await deps.commitments.getById(commitmentId);
+    if (reloaded === null) return err(notFound('Commitment'));
+    current = reloaded;
+  }
+
+  if (to !== 'DELIVERED' && current.lifecycleState === 'DELIVERED_PENDING_ACCEPTANCE') {
+    const acceptance = await deps.acceptances.getByCommitmentCycle(
+      commitmentId,
+      current.deliveryCycle,
+    );
+    // An open customer request is never silently revoked; only an un-requested delivery is.
+    if (
+      acceptance === null ||
+      acceptance.state === 'PENDING_REQUEST' ||
+      acceptance.state === 'REQUEST_FAILED'
+    ) {
+      const revoked = transition(current, {
+        type: 'DELIVERY_REVOKED',
+        actor: SYSTEM_ACTOR,
+        at: deps.clock.now(),
+      });
+      if (revoked.ok) {
+        const cas = await deps.commitments.update(revoked.value.commitment, current.rowVersion);
+        if (cas === 'OK') {
+          await appendAudit(deps, {
+            commitmentId,
+            type: revoked.value.auditType,
+            actor: SYSTEM_ACTOR,
+            before: revoked.value.before,
+            after: revoked.value.after,
+            correlationId,
+          });
+          current = revoked.value.commitment;
+          lifecycleChanged = true;
+        }
+      }
+    }
+  }
+
+  if (to === 'DELIVERED' && current.lifecycleState === 'DELIVERED_PENDING_ACCEPTANCE') {
+    const requested = await ensureAcceptanceRequested(
+      deps,
+      current,
+      outcome.deliveredOn,
+      correlationId,
+    );
+    if (!requested.ok) return requested;
+  }
+
+  // 4. Cache the status on the commitment (compare-and-set on the cached value; idempotent).
+  const fresh = (await deps.commitments.getById(commitmentId)) ?? current;
+  if (fresh.riskStatus !== to) {
+    const cas = await deps.commitments.setRiskStatus(commitmentId, fresh.riskStatus, to);
+    if (cas === 'CONFLICT') deps.logger.warn('recompute.status_cache_conflict', { commitmentId });
+  }
+
+  // 5. Derived Jira property (best effort; repaired by the sweep).
+  for (const link of links) await syncIssueProperty(deps, link.issueId);
+
+  deps.logger.info('recompute.done', {
+    commitmentId,
+    correlationId,
+    from,
+    to,
+    notification,
+    trigger: request.trigger,
+  });
+  return ok({ kind: 'EVALUATED', outcome, notification, lifecycleChanged });
+}

@@ -1,0 +1,72 @@
+import { recomputeCommitment } from './recompute';
+import type { Deps } from './ports';
+
+const BATCH = 100;
+
+export interface SweepSummary {
+  readonly examined: number;
+  readonly evaluated: number;
+  readonly statusChanges: number;
+  readonly failures: number;
+}
+
+/**
+ * Daily reconciliation: re-evaluates every open commitment so a missed Jira event, a stale entity
+ * property or a time-based transition (a due date passing) is repaired without any event. Each
+ * commitment is isolated: one failure is logged and counted, and never stops the sweep. Because
+ * recompute is idempotent, the sweep cannot duplicate notifications or evaluations.
+ */
+export async function dailySweep(deps: Deps, correlationId: string): Promise<SweepSummary> {
+  let after: string | null = null;
+  let examined = 0;
+  let evaluated = 0;
+  let statusChanges = 0;
+  let failures = 0;
+
+  for (;;) {
+    const batch = await deps.commitments.listOpen(after, BATCH);
+    if (batch.length === 0) break;
+    for (const commitment of batch) {
+      examined += 1;
+      try {
+        const result = await recomputeCommitment(deps, {
+          commitmentId: commitment.id,
+          trigger: 'daily_sweep',
+          correlationId,
+        });
+        if (!result.ok) {
+          failures += 1;
+          deps.logger.warn('sweep.commitment_failed', {
+            commitmentId: commitment.id,
+            code: result.error.code,
+            correlationId,
+          });
+        } else if (result.value.kind === 'EVALUATED') {
+          evaluated += 1;
+          if (result.value.outcome.statusChanged) statusChanges += 1;
+        }
+      } catch {
+        failures += 1;
+        deps.logger.error('sweep.commitment_threw', { commitmentId: commitment.id, correlationId });
+      }
+    }
+    after = batch[batch.length - 1]?.id ?? null;
+    if (batch.length < BATCH || after === null) break;
+  }
+  deps.logger.info('sweep.done', { examined, evaluated, statusChanges, failures, correlationId });
+  return { examined, evaluated, statusChanges, failures };
+}
+
+/** Event handlers stay thin: map a Jira issue to affected commitments and enqueue them. */
+export async function enqueueAffectedByIssues(
+  deps: Deps,
+  issueIds: readonly string[],
+  reason: string,
+): Promise<number> {
+  const affected = new Set<string>();
+  for (const issueId of new Set(issueIds)) {
+    for (const id of await deps.links.commitmentIdsForIssue(issueId)) affected.add(id);
+  }
+  for (const id of affected) await deps.queue.enqueue(id, reason);
+  return affected.size;
+}
