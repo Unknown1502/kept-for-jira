@@ -189,4 +189,15 @@ export const MIGRATIONS: readonly MigrationDefinition[] = [
   PRIMARY KEY (issue_id)
 )`,
   },
+  {
+    // ARR becomes optional ("Not set" differs from a recorded zero). 0 = not set; NULL/1 = recorded,
+    // so every row written before this migration keeps its meaning.
+    name: 'v012_add_commitment_arr_recorded',
+    statement: 'ALTER TABLE commitment ADD COLUMN IF NOT EXISTS arr_recorded TINYINT(1) NULL',
+  },
+  {
+    // Human handle, sequential per site (C-101...). NULL for rows created before it existed.
+    name: 'v013_add_commitment_reference',
+    statement: 'ALTER TABLE commitment ADD COLUMN IF NOT EXISTS reference VARCHAR(16) NULL',
+  },
 ];

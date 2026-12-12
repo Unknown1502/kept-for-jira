@@ -206,6 +206,25 @@ describe('the issue-panel modules contain no write path (static guard)', () => {
     }
   });
 
+  it('the read modules issue-context depends on for formatting only read', () => {
+    // display-settings: the one settings call is a read; portfolio/format/delta/status: no ports.
+    const display = code('src/application/display-settings.ts');
+    expect(display.match(/deps\.\w+\.\w+\(/g)).toEqual([
+      'deps.settings.get(',
+      'deps.settings.get(',
+    ]);
+    for (const file of [
+      'src/application/presentation/portfolio.ts',
+      'src/application/presentation/format.ts',
+      'src/application/presentation/delta.ts',
+      'src/application/presentation/status.ts',
+    ]) {
+      const src = code(file);
+      for (const forbidden of ['.set(', '.insert(', '.update(', '.append(', '.write(', '.enqueue('])
+        expect(src, `${file} must not reference ${forbidden}`).not.toContain(forbidden);
+    }
+  });
+
   it('the simulation domain code is free of I/O', () => {
     for (const file of [
       'src/domain/forecast/simulate-slip.ts',

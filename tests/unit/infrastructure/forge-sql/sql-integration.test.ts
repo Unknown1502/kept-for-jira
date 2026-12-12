@@ -162,13 +162,15 @@ describe('ledger use cases on SQL repositories', () => {
     expect(list.ok && list.value.items.length).toBeGreaterThan(0);
     const text = JSON.stringify(list);
     expect(text).not.toMatch(/"arr"/);
-    expect(list.ok && list.value.exposure).toBeUndefined();
+    expect(list.ok && Object.keys(list.value)).toEqual(['items', 'total']);
     const first = list.ok ? list.value.items[0] : undefined;
     const detail = await getCommitment(world.deps, VIEWER, first?.id ?? '');
     expect(JSON.stringify(detail)).not.toMatch(/arr|Beforejson|beforeJson|afterJson/);
 
     const asEditor = await listCommitments(world.deps, EDITOR, { limit: 100 });
-    expect(asEditor.ok && asEditor.value.exposure).toBeDefined();
+    // Editors get per-row ARR from SQL too, but never a summed exposure total.
+    expect(JSON.stringify(asEditor)).toMatch(/"arr":\d+/);
+    expect(asEditor.ok && Object.keys(asEditor.value)).toEqual(['items', 'total']);
   });
 
   it('seeding twice creates each demo row once', async () => {

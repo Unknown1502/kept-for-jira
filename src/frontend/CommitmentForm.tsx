@@ -37,7 +37,8 @@ function toForm(c: EditorCommitmentView, currency: string): CommitmentFormState 
     description: c.description ?? '',
     dueDate: c.dueDate,
     graceDays: String(c.graceDays),
-    arr: minorUnitsToInput(c.arr, currency),
+    // Blank means "not recorded"; it is never filled in as zero.
+    arr: c.arr === null ? '' : minorUnitsToInput(c.arr, currency),
     consequence: c.consequence ?? '',
     ownerAccountId: c.ownerAccountId,
     sourceRef: c.sourceRef ?? '',

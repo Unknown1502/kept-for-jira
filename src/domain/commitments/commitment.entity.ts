@@ -30,6 +30,8 @@ export function isOpenLifecycleState(state: LifecycleState): boolean {
 
 export interface Commitment {
   readonly id: Uuid;
+  /** Human handle, sequential per site (C-101, C-102, ...). `null` for rows created before it existed. */
+  readonly reference: string | null;
   /** JSM organization id when the customer is mapped to one. */
   readonly customerOrgId: string | null;
   readonly customerName: string;
@@ -40,8 +42,11 @@ export interface Commitment {
   /** The contractual date: date-only, no time zone. */
   readonly dueDate: DateOnly;
   readonly graceDays: number;
-  /** Annual recurring revenue at stake, integer minor currency units. Editor-only data. */
-  readonly arr: MinorUnits;
+  /**
+   * Annual recurring revenue at stake, integer minor currency units. Editor-only data. `null` means
+   * nobody recorded it (shown as "Not set"), which is different from a recorded zero.
+   */
+  readonly arr: MinorUnits | null;
   readonly consequence: string | null;
   readonly ownerAccountId: string;
   readonly lifecycleState: LifecycleState;

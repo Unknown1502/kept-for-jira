@@ -5,9 +5,6 @@ import { transition } from '../domain/commitments/commitment.lifecycle';
 import type { LifecycleEvent } from '../domain/commitments/commitment.lifecycle';
 import { applyEdit, createDraft } from '../domain/commitments/commitment.rules';
 import type { CommitmentInput } from '../domain/commitments/commitment.rules';
-import { computeExposure } from '../domain/forecast/exposure';
-import type { ExposureSummary } from '../domain/forecast/exposure';
-import type { EvaluationStatus } from '../domain/forecast/forecast.types';
 import { conflict, notFound, validationError } from '../domain/shared/domain-error';
 import { parseDateOnly } from '../domain/shared/dates';
 import { err, ok } from '../domain/shared/result';
@@ -25,13 +22,13 @@ import { loadAuditEntries } from './audit-history';
 import type { AuditEntry } from './audit-history';
 import { isEditor, persistChange, requireEditor, settlePendingFor } from './support';
 import { syncIssueProperty } from './issue-property-sync';
+import { allocateReference } from './references';
 import { linkAddedPayload } from './redo-events';
 import { toView } from './views';
 import type { CommitmentView, EditorCommitmentView } from './views';
 
 const ISSUE_KEY_RE = /^[A-Z][A-Z0-9_]{1,49}-[1-9]\d{0,9}$/;
 const MAX_PAGE = 100;
-const EXPOSURE_PAGE_CAP = 20;
 
 function asRecord(value: unknown, field: string): Result<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -72,11 +69,13 @@ export async function createCommitment(
   const record = asRecord(input, 'commitment');
   if (!record.ok) return record;
 
+  const reference = await allocateReference(deps, caller.accountId);
   const created = createDraft(record.value as unknown as CommitmentInput, {
     id: deps.ids(),
     now: deps.clock.now(),
     actor: caller.accountId,
     isSynthetic: false,
+    reference,
   });
   if (!created.ok) return created;
 
@@ -145,14 +144,27 @@ export function activateCommitment(
   }));
 }
 
+/** Handoff rule: a waiver needs a reason of at least 15 characters. */
+export const MIN_WAIVER_REASON = 15;
+
 /** Waiving keeps the commitment and its history; it is never deleted. */
-export function waiveCommitment(
+export async function waiveCommitment(
   deps: Deps,
   caller: Caller,
   id: string,
   expectedRowVersion: number,
   reason: unknown,
 ): Promise<Result<EditorCommitmentView>> {
+  const allowed = await requireEditor(deps, caller);
+  if (!allowed.ok) return allowed;
+  if (typeof reason !== 'string' || reason.trim().length < MIN_WAIVER_REASON) {
+    return err(
+      validationError(
+        'reason',
+        `Give a reason of at least ${String(MIN_WAIVER_REASON)} characters.`,
+      ),
+    );
+  }
   return runLifecycle(deps, caller, id, expectedRowVersion, (at) => ({
     type: 'WAIVE',
     actor: caller.accountId,
@@ -396,9 +408,6 @@ export interface LedgerQuery {
 export interface LedgerPage {
   readonly items: readonly (CommitmentView | EditorCommitmentView)[];
   readonly total: number;
-  /** Present only for editors: ARR-derived numbers must not reach other users. */
-  readonly exposure?: ExposureSummary;
-  readonly exposureTruncated?: boolean;
 }
 
 export async function listCommitments(
@@ -407,7 +416,9 @@ export async function listCommitments(
   query: LedgerQuery,
 ): Promise<Result<LedgerPage>> {
   const preset = (query.preset ?? 'all') as LedgerPreset;
-  if (!(preset in PRESETS)) return err(validationError('preset', 'Unknown ledger view.'));
+  // Own keys only: `in` would also accept inherited names such as "constructor".
+  if (typeof preset !== 'string' || !Object.prototype.hasOwnProperty.call(PRESETS, preset))
+    return err(validationError('preset', 'Unknown ledger view.'));
   const sortBy = (query.sortBy ?? 'dueDate') as SortKey;
   if (!SORT_KEYS.includes(sortBy)) return err(validationError('sortBy', 'Unknown sort key.'));
   const direction = query.direction === 'desc' ? 'desc' : 'asc';
@@ -430,42 +441,7 @@ export async function listCommitments(
   ]);
   const evaluations = await deps.evaluations.latestFor(result.items.map((c) => c.id));
   const items = result.items.map((c) => toView(c, evaluations.get(c.id) ?? null, editor));
-  if (!editor) return ok({ items, total: result.total });
-
-  const exposure = await exposureFor(deps, filter.includeSynthetic === true);
-  return ok({ items, total: result.total, ...exposure });
-}
-
-async function exposureFor(
-  deps: Deps,
-  includeSynthetic: boolean,
-): Promise<{ exposure?: ExposureSummary; exposureTruncated?: boolean }> {
-  const exposedStatuses: EvaluationStatus[] = ['AT_RISK', 'BREACHED'];
-  const all: Commitment[] = [];
-  let offset = 0;
-  let truncated = false;
-  for (let i = 0; i < EXPOSURE_PAGE_CAP; i += 1) {
-    const page = await deps.commitments.list(
-      { lifecycle: OPEN, riskStatus: exposedStatuses, includeSynthetic },
-      { limit: MAX_PAGE, offset, sortBy: 'dueDate', direction: 'asc' },
-    );
-    all.push(...page.items);
-    offset += page.items.length;
-    if (offset >= page.total || page.items.length === 0) break;
-    truncated = i === EXPOSURE_PAGE_CAP - 1;
-  }
-  const items = all.map((c) => ({
-    commitmentId: c.id,
-    customerKey: c.customerKey,
-    customerName: c.customerName,
-    dueDate: c.dueDate,
-    arr: c.arr,
-    lifecycleState: c.lifecycleState,
-    riskStatus: c.riskStatus,
-    isSynthetic: c.isSynthetic,
-  }));
-  const summary = computeExposure(items, { includeSynthetic });
-  return summary.ok ? { exposure: summary.value, exposureTruncated: truncated } : {};
+  return ok({ items, total: result.total });
 }
 
 export interface CommitmentDetail {

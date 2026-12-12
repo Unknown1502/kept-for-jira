@@ -4,14 +4,19 @@ import { conflict, forbidden, validationError } from '../domain/shared/domain-er
 import { isValidCurrencyCode } from '../domain/shared/money';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
+import { CURRENCY_KEY, TIME_ZONE_KEY, toDisplaySettings } from './display-settings';
 import type { Caller, Deps } from './ports';
 import { SETTING_KEYS } from './support';
 
+export {
+  CURRENCY_KEY,
+  DEFAULT_CURRENCY,
+  DEFAULT_TIME_ZONE,
+  getDisplaySettings,
+  TIME_ZONE_KEY,
+} from './display-settings';
+
 export const EDITOR_GROUP_KEY = 'editor_group';
-export const TIME_ZONE_KEY = 'time_zone';
-export const CURRENCY_KEY = 'currency';
-export const DEFAULT_TIME_ZONE = 'UTC';
-export const DEFAULT_CURRENCY = 'USD';
 
 export interface SettingsView {
   readonly editorGroup: string | null;
@@ -61,19 +66,10 @@ async function readSettings(deps: Deps): Promise<SettingsView> {
   const w = window === null ? NaN : Number(window);
   return {
     editorGroup: group,
-    timeZone: zone !== null && isValidTimeZone(zone) ? zone : DEFAULT_TIME_ZONE,
-    currency: currency !== null && isValidCurrencyCode(currency) ? currency : DEFAULT_CURRENCY,
+    ...toDisplaySettings(zone, currency),
     riskMarginDays: Number.isInteger(m) ? m : 7,
     unplannedWindowDays: Number.isInteger(w) ? w : 90,
   };
-}
-
-/** Non-sensitive display settings every signed-in user needs to render dates and amounts. */
-export async function getDisplaySettings(
-  deps: Deps,
-): Promise<Pick<SettingsView, 'timeZone' | 'currency'>> {
-  const { timeZone, currency } = await readSettings(deps);
-  return { timeZone, currency };
 }
 
 /** Settings contain no commercial data; any Jira administrator may read them. */

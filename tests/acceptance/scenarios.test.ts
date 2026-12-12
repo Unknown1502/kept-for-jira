@@ -239,7 +239,8 @@ describe('S6 Restricted ARR', () => {
     const wire = JSON.stringify(asViewer.value);
     for (const arr of ['24000000', '18000000', '9500000', '6000000'])
       expect(wire).not.toContain(arr);
-    expect(asViewer.value.exposure).toBeUndefined();
+    expect(Object.keys(asViewer.value)).toEqual(['items', 'total']);
+    expect(Object.keys(asEditor.value)).toEqual(['items', 'total']);
     expect(JSON.stringify(asEditor.value)).toContain('24000000');
 
     const detail = await getCommitment(world.deps, VIEWER, seedId('C-101'));

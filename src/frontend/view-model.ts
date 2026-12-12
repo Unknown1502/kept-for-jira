@@ -136,6 +136,19 @@ export function formatMoney(minorUnits: number, currency: string): string {
   }
 }
 
+/**
+ * A recorded ARR for display. Missing ARR is never shown as zero: seeded data says it was not in
+ * the source, anything else says it was not set.
+ */
+export function formatArr(
+  minorUnits: number | null,
+  currency: string,
+  isSynthetic: boolean,
+): string {
+  if (minorUnits === null) return isSynthetic ? 'Not in source' : 'Not set';
+  return formatMoney(minorUnits, currency);
+}
+
 export type MoneyParse =
   | { readonly ok: true; readonly minorUnits: number }
   | { readonly ok: false; readonly message: string };
@@ -212,8 +225,9 @@ export function buildCommitmentPayload(
   | { readonly ok: true; readonly body: Record<string, unknown> }
   | { readonly ok: false; readonly errors: FieldErrors } {
   const errors: Record<string, string> = {};
-  const arr = parseMoneyInput(form.arr, currency);
-  if (!arr.ok) errors['arr'] = arr.message;
+  // A blank ARR is "not recorded" (null), never zero.
+  const arr = form.arr.trim() === '' ? null : parseMoneyInput(form.arr, currency);
+  if (arr !== null && !arr.ok) errors['arr'] = arr.message;
   const grace = form.graceDays.trim() === '' ? 0 : Number(form.graceDays);
   if (!Number.isInteger(grace) || grace < 0)
     errors['graceDays'] = 'Use a whole number of days, 0 or more.';
@@ -226,7 +240,7 @@ export function buildCommitmentPayload(
       description: blankToNull(form.description),
       dueDate: form.dueDate.trim(),
       graceDays: grace,
-      arr: arr.ok ? arr.minorUnits : 0,
+      arr: arr?.ok === true ? arr.minorUnits : null,
       consequence: blankToNull(form.consequence),
       ownerAccountId: form.ownerAccountId.trim(),
       sourceRef: blankToNull(form.sourceRef),

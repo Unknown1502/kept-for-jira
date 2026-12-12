@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import type { LedgerPage, LedgerPreset } from '../application/ledger-service';
 import { callApi } from './api';
 import { ErrorBanner, LifecycleLozenge, Loading, PageHeader, StatusLozenge } from './parts';
-import { formatMoney } from './view-model';
+import { formatArr } from './view-model';
 
 const PAGE_SIZE = 25;
 
@@ -73,7 +73,12 @@ export function LedgerView({ isEditor, currency, onOpen, onCreate }: Props): Rea
       { key: 'state', content: <LifecycleLozenge state={c.lifecycleState} /> },
       // `arr` exists only on the editor shape the server sends to editors.
       ...(isEditor
-        ? [{ key: 'arr', content: <Text>{'arr' in c ? formatMoney(c.arr, currency) : ''}</Text> }]
+        ? [
+            {
+              key: 'arr',
+              content: <Text>{'arr' in c ? formatArr(c.arr, currency, c.isSynthetic) : ''}</Text>,
+            },
+          ]
         : []),
       {
         key: 'open',
@@ -114,16 +119,6 @@ export function LedgerView({ isEditor, currency, onOpen, onCreate }: Props): Rea
           }}
         />
       </Inline>
-
-      {isEditor && page?.exposure !== undefined ? (
-        <Text>
-          ARR at risk or breached: {formatMoney(page.exposure.totalExposedMinor, currency)} across{' '}
-          {page.exposure.exposedCount} commitment(s)
-          {page.exposureTruncated === true
-            ? ' (partial: more commitments than could be summed)'
-            : ''}
-        </Text>
-      ) : null}
 
       {error !== null ? <ErrorBanner error={error} onRetry={() => void load()} /> : null}
       {error === null && page === null ? <Loading label="Loading commitments" /> : null}

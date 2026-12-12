@@ -1,7 +1,5 @@
 import { isOpenLifecycleState } from '../domain/commitments/commitment.entity';
 import type { Commitment, LifecycleState } from '../domain/commitments/commitment.entity';
-import { computeExposure } from '../domain/forecast/exposure';
-import type { ExposureItem } from '../domain/forecast/exposure';
 import { evaluate } from '../domain/forecast/evaluation-outcome';
 import type {
   EvaluationOutcome,
@@ -22,7 +20,15 @@ import { validationError } from '../domain/shared/domain-error';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
 import type { Caller, CommitmentLink, Deps } from './ports';
+import { getDisplaySettings } from './display-settings';
 import { isEditor, loadForecastConfig } from './support';
+import { miniDelta, miniDeltaName } from './presentation/delta';
+import type { DeltaGeometry, DeltaInput } from './presentation/delta';
+import { count, formatDate, slackText } from './presentation/format';
+import type { SlackText } from './presentation/format';
+import { arrCell } from './presentation/portfolio';
+import { riskDisplay } from './presentation/status';
+import type { RiskDisplay } from './presentation/status';
 import { commitmentReference } from './views';
 
 /**
@@ -55,8 +61,20 @@ export interface IssueCommitmentRow {
   readonly nextAction: NextAction;
   /** Whether every linked issue was read: PARTIAL/UNAVAILABLE never means healthy. */
   readonly evidence: 'COMPLETE' | 'PARTIAL' | 'UNAVAILABLE';
-  /** Editors only. The key is ABSENT (not null) for everyone else. */
-  readonly arr?: number;
+  /** v2 panel presentation (server-side, so every surface words it the same way). */
+  readonly display: {
+    readonly risk: RiskDisplay;
+    readonly promisedLine: string;
+    readonly slack: SlackText;
+    readonly mini: DeltaGeometry;
+    readonly miniName: string;
+    /** Internal: shown to everyone who can open the Jira item, never sent to customers. */
+    readonly consequence: string | null;
+  };
+  /** Editors only. The key is ABSENT for everyone else; `null` = not recorded. */
+  readonly arr?: number | null;
+  /** Editors only: "$240,000", "Not in source" or "Not set". Missing ARR is never shown as zero. */
+  readonly arrText?: string;
 }
 
 export interface HostIssueState {
@@ -75,8 +93,10 @@ export interface IssueContextView {
   readonly closedCount: number;
   readonly commitmentsTruncated: boolean;
   readonly hostIssue: HostIssueState;
-  /** Editors only: ARR of the listed commitments that are AT_RISK or BREACHED. Key absent otherwise. */
-  readonly exposedArr?: number;
+  /** Worst forecast state, for the collapsed header (legacy lozenge types plus the state word). */
+  readonly worst: RiskDisplay | null;
+  readonly summary: string;
+  readonly evaluated: string;
 }
 
 interface Loaded {
@@ -207,20 +227,12 @@ function hostIssueState(affected: Affected, host: HostIssue): HostIssueState {
   };
 }
 
-function exposureOf(rows: readonly { commitment: Commitment; status: EvaluationStatus }[]): number {
-  const items: ExposureItem[] = rows.map(({ commitment, status }) => ({
-    commitmentId: commitment.id,
-    customerKey: commitment.customerKey,
-    customerName: commitment.customerName,
-    dueDate: commitment.dueDate,
-    arr: commitment.arr,
-    lifecycleState: commitment.lifecycleState,
-    riskStatus: status,
-    isSynthetic: commitment.isSynthetic,
-  }));
-  const summary = computeExposure(items, { includeSynthetic: true });
-  if (!summary.ok) throw summary.error;
-  return summary.value.totalExposedMinor;
+/**
+ * The editor-only ARR fields of one row. v2 rule: each value stands alone; Kept never adds them
+ * into an exposure total, and a missing value says why instead of reading as zero.
+ */
+function editorArr(c: Commitment, currency: string): { arr: number | null; arrText: string } {
+  return { arr: c.arr, arrText: arrCell(c, true, currency).text };
 }
 
 /**
@@ -235,6 +247,7 @@ export async function getIssueContext(
 ): Promise<Result<IssueContextView>> {
   const editor = await isEditor(deps, caller);
   const affected = await loadAffected(deps, host);
+  const currency = editor ? (await getDisplaySettings(deps)).currency : '';
 
   const rows: { row: IssueCommitmentRow; commitment: Commitment }[] = [];
   for (const l of affected.loaded) {
@@ -243,7 +256,7 @@ export async function getIssueContext(
     const o = outcome.value;
     const base: IssueCommitmentRow = {
       id: l.commitment.id,
-      reference: commitmentReference(l.commitment.id),
+      reference: commitmentReference(l.commitment.id, l.commitment.reference),
       customerName: l.commitment.customerName,
       title: l.commitment.title,
       dueDate: l.commitment.dueDate,
@@ -256,10 +269,36 @@ export async function getIssueContext(
       explanation: o.explanation,
       nextAction: o.requiredNextAction,
       evidence: evidenceOf(l.facts),
+      display: (() => {
+        const input: DeltaInput = {
+          status: o.newStatus,
+          dueDate: l.commitment.dueDate,
+          forecastDate: o.newStatus === 'UNKNOWN' ? null : o.forecastDate,
+          previousForecastDate: null,
+          deliveredOn: o.newStatus === 'DELIVERED' ? o.forecastDate : null,
+          today: deps.clock.today(),
+          thresholdDate: null,
+        };
+        const mini = miniDelta(input);
+        return {
+          risk: riskDisplay(o.newStatus),
+          promisedLine: `Promised ${formatDate(l.commitment.dueDate)} · forecast ${input.forecastDate === null ? 'none' : formatDate(input.forecastDate)}`,
+          slack: slackText({
+            status: o.newStatus,
+            slackDays: o.slackDays,
+            dueDate: l.commitment.dueDate,
+            today: deps.clock.today(),
+            riskMarginDays: affected.config.riskMarginDays,
+          }),
+          mini,
+          miniName: miniDeltaName(input, mini),
+          consequence: l.commitment.consequence,
+        };
+      })(),
     };
     // Allowlist redaction: the ARR key exists only in the editor shape.
     rows.push({
-      row: editor ? { ...base, arr: l.commitment.arr } : base,
+      row: editor ? { ...base, ...editorArr(l.commitment, currency) } : base,
       commitment: l.commitment,
     });
   }
@@ -268,7 +307,15 @@ export async function getIssueContext(
     rows.map((r) => r.row),
     (r) => r,
   );
+  const worstRow = [...ranked].sort((a, b) => a.display.risk.urgency - b.display.risk.urgency)[0];
+  const names = [...new Set(ranked.map((r) => r.customerName))];
   const view: IssueContextView = {
+    worst: worstRow?.display.risk ?? null,
+    summary:
+      ranked.length === 0
+        ? `No active customer commitment depends on ${host.issueKey}.`
+        : `${count(ranked.length, 'active customer commitment')} ${ranked.length === 1 ? 'depends' : 'depend'} on ${host.issueKey}${names.length > 1 ? `: ${names.slice(0, -1).join(', ')} and ${names.at(-1) ?? ''}` : ''}.${ranked.length > 1 ? ' Ranked by slack, worst first.' : ''}`,
+    evaluated: `Evaluated ${formatDate(deps.clock.today())}${deps.demo === true ? ' · demo clock' : ''}`,
     issueKey: host.issueKey,
     commitments: ranked,
     ranking: 'LEAST_SLACK_FIRST',
@@ -276,11 +323,7 @@ export async function getIssueContext(
     commitmentsTruncated: affected.truncated,
     hostIssue: hostIssueState(affected, host),
   };
-  if (!editor) return ok(view);
-  return ok({
-    ...view,
-    exposedArr: exposureOf(rows.map((r) => ({ commitment: r.commitment, status: r.row.status }))),
-  });
+  return ok(view);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -295,6 +338,8 @@ export interface SimulationSide {
 }
 
 export interface SimulatedCommitment {
+  /** The result in one sentence, read out as text (live region) by the panel. */
+  readonly summary: string;
   readonly id: string;
   readonly reference: string;
   readonly customerName: string;
@@ -308,8 +353,10 @@ export interface SimulatedCommitment {
   readonly statusChanged: boolean;
   /** `after - before` slack in days (negative = less room); null if either side is unknown. */
   readonly slackChangeDays: number | null;
-  /** Editors only; absent otherwise. */
-  readonly arr?: number;
+  /** Editors only; absent otherwise. `null` = not recorded. */
+  readonly arr?: number | null;
+  /** Editors only: the value, "Not in source" or "Not set". */
+  readonly arrText?: string;
 }
 
 export interface SimulationResult {
@@ -323,12 +370,6 @@ export interface SimulationResult {
   readonly commitments: readonly SimulatedCommitment[];
   readonly worsenedCount: number;
   readonly explanation: string;
-  /** Editors only: AT_RISK/BREACHED ARR before and after, and the change. Absent otherwise. */
-  readonly exposure?: {
-    readonly beforeMinor: number;
-    readonly afterMinor: number;
-    readonly changeMinor: number;
-  };
 }
 
 export interface SlipInput {
@@ -424,8 +465,8 @@ export async function simulateSlip(
     }
   }
 
+  const currency = editor ? (await getDisplaySettings(deps)).currency : '';
   const simulated: SimulatedCommitment[] = [];
-  const pairs: { commitment: Commitment; before: EvaluationStatus; after: EvaluationStatus }[] = [];
   for (const l of affected.loaded) {
     const before = evaluateWith(deps, affected.config, l, l.facts, l.previousStatus);
     if (!before.ok) return before;
@@ -434,9 +475,18 @@ export async function simulateSlip(
     if (!after.ok) return after;
     const b = before.value;
     const a = after.value;
+    const dueLabel = formatDate(l.commitment.dueDate);
+    const word = riskDisplay(a.newStatus).label;
+    const summaryLine =
+      a.forecastDate === null || a.newStatus === 'UNKNOWN'
+        ? `${l.commitment.customerName}: no forecast to move.`
+        : a.slackDays !== null && a.slackDays < 0
+          ? `${l.commitment.customerName}: forecast ${delay === 0 ? '' : 'would be '}${formatDate(a.forecastDate)}, ${String(-a.slackDays)} days after the ${dueLabel} contract date. ${delay === 0 ? '' : 'Would be '}${word}.${a.newStatus === 'AT_RISK' ? ' It becomes Breached only if the date passes undelivered.' : ''}`
+          : `${l.commitment.customerName}: forecast ${formatDate(a.forecastDate)}, ${slackText({ status: a.newStatus, slackDays: a.slackDays, dueDate: l.commitment.dueDate, today: deps.clock.today(), riskMarginDays: affected.config.riskMarginDays }).words}.`;
     const base: SimulatedCommitment = {
+      summary: summaryLine,
       id: l.commitment.id,
-      reference: commitmentReference(l.commitment.id),
+      reference: commitmentReference(l.commitment.id, l.commitment.reference),
       customerName: l.commitment.customerName,
       title: l.commitment.title,
       dueDate: l.commitment.dueDate,
@@ -446,8 +496,7 @@ export async function simulateSlip(
       slackChangeDays:
         a.slackDays === null || b.slackDays === null ? null : a.slackDays - b.slackDays,
     };
-    simulated.push(editor ? { ...base, arr: l.commitment.arr } : base);
-    pairs.push({ commitment: l.commitment, before: b.newStatus, after: a.newStatus });
+    simulated.push(editor ? { ...base, ...editorArr(l.commitment, currency) } : base);
   }
 
   // Rank by the slack AFTER the delay: the order in which the owner would have to act.
@@ -470,15 +519,7 @@ export async function simulateSlip(
     worsenedCount: worsened.length,
     explanation: explain(host.issueKey, delay, current, simulated, worsened.length),
   };
-  if (!editor) return ok(result);
-  const beforeMinor = exposureOf(
-    pairs.map((p) => ({ commitment: p.commitment, status: p.before })),
-  );
-  const afterMinor = exposureOf(pairs.map((p) => ({ commitment: p.commitment, status: p.after })));
-  return ok({
-    ...result,
-    exposure: { beforeMinor, afterMinor, changeMinor: afterMinor - beforeMinor },
-  });
+  return ok(result);
 }
 
 function explain(

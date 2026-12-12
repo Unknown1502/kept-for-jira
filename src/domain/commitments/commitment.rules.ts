@@ -85,7 +85,9 @@ function graceDays(raw: unknown): Result<number> {
   return ok(raw);
 }
 
-function arr(raw: unknown): Result<MinorUnits> {
+function arr(raw: unknown): Result<MinorUnits | null> {
+  // Not recorded is a legitimate state ("Not set"), distinct from a recorded zero.
+  if (raw === null || raw === undefined || raw === '') return ok(null);
   const parsed = parseMinorUnits(raw);
   return parsed.ok
     ? parsed
@@ -99,7 +101,8 @@ export interface CommitmentInput {
   readonly description?: Text;
   readonly dueDate: string;
   readonly graceDays?: number | undefined;
-  readonly arr: unknown;
+  /** Optional: omitted, `null` or `''` means not recorded. */
+  readonly arr?: unknown;
   readonly consequence?: Text;
   readonly ownerAccountId: string;
   readonly sourceRef?: Text;
@@ -110,6 +113,8 @@ export interface CreateMeta {
   readonly now: IsoInstant;
   readonly actor: string;
   readonly isSynthetic: boolean;
+  /** Sequential handle allocated by the application (C-101...). */
+  readonly reference?: string | null;
 }
 
 /** Validated, normalised commercial fields (everything a user may type). */
@@ -175,8 +180,14 @@ export function createDraft(input: CommitmentInput, meta: CreateMeta): Result<Co
   const sourceRef = validateField('sourceRef', input.sourceRef);
   if (!sourceRef.ok) return sourceRef;
 
+  const reference = meta.reference ?? null;
+  if (reference !== null && !/^C-[1-9]\d{0,6}$/.test(reference)) {
+    return err(validationError('reference', 'reference must look like C-101.'));
+  }
+
   return ok({
     id: id.value,
+    reference,
     customerOrgId: customerOrgId.value,
     customerName: customerName.value,
     customerKey: customerKey(customerOrgId.value, customerName.value),

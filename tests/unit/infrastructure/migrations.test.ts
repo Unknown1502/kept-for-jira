@@ -53,6 +53,8 @@ describe('migration definitions (static DDL contract)', () => {
     expect(others.map((m) => m.name)).toEqual([
       'v008_add_commitment_pending_audit',
       'v009_add_notification_payload',
+      'v012_add_commitment_arr_recorded',
+      'v013_add_commitment_reference',
     ]);
     for (const m of others) {
       expect(m.statement).toMatch(

@@ -1,4 +1,4 @@
-import { DomainError, forbidden } from '../domain/shared/domain-error';
+import { DomainError, forbidden, notFound } from '../domain/shared/domain-error';
 import type { Result } from '../domain/shared/result';
 import { PersistenceError } from './errors';
 import { getAuditHistory } from './audit-history';
@@ -20,6 +20,11 @@ import type { Caller, Deps } from './ports';
 import { previewEvaluation, reevaluateCommitment } from './reevaluate';
 import { getDisplaySettings, getSettings, updateSettings } from './settings-service';
 import { isEditor } from './support';
+import { commitImport, previewImport } from './csv-import';
+import { getCommitmentView } from './presentation/commitment-view';
+import { getLedgerView } from './presentation/ledger-view';
+import { confirmDelivery, getPortalAcceptance, reportGap } from './presentation/portal-view';
+import { getRiskQueue } from './presentation/risk-view';
 
 /**
  * The single, transport-neutral entry point the UI resolver calls. It exists so that:
@@ -48,7 +53,13 @@ type Handler = (
   caller: Caller,
   payload: Payload,
   host: HostIssue | null,
+  portalRequestKey: string | null,
 ) => Promise<Result<unknown>>;
+
+const noPortalRequest = (): Result<never> => ({
+  ok: false,
+  error: notFound('Acceptance request'),
+});
 
 const noHost = (): Result<never> => ({
   ok: false,
@@ -111,7 +122,12 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
   listCommitments: (deps, caller, p) => listCommitments(deps, caller, p),
   getCommitment: withId((deps, caller, id) => getCommitment(deps, caller, id)),
   getAuditHistory: withId((deps, caller, id, p) => getAuditHistory(deps, caller, id, p['limit'])),
-  createCommitment: (deps, caller, p) => createCommitment(deps, caller, p['commitment']),
+  createCommitment: async (deps, caller, p) => {
+    const created = await createCommitment(deps, caller, p['commitment']);
+    // "Save and activate" evaluates at once; "Save as Draft" does not.
+    if (!created.ok || p['activate'] !== true) return created;
+    return activateCommitment(deps, caller, created.value.id, created.value.rowVersion);
+  },
   updateCommitment: withIdAndVersion((deps, caller, id, v, p) =>
     updateCommitment(deps, caller, id, v, p['patch'], p['reason']),
   ),
@@ -138,6 +154,20 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       ? unlinkIssue(deps, caller, id, issueId)
       : Promise.resolve(bad('issueId', 'issueId is required.'));
   }),
+  // v2 read models (server-side; ARR is absent from the response for non-editors).
+  getLedgerView: (deps, caller, p) => getLedgerView(deps, caller, p['query']),
+  getCommitmentView: withId((deps, caller, id) => getCommitmentView(deps, caller, id)),
+  getRiskQueue: (deps, caller) => getRiskQueue(deps, caller),
+  previewImport: (deps, caller, p) => previewImport(deps, caller, p['text'], p['mapping']),
+  commitImport: (deps, caller, p) => commitImport(deps, caller, p['text'], p['mapping']),
+  // JSM portal functions: the request key comes from the platform module context, never the
+  // payload; anyone who is not the request's customer gets NOT_FOUND (the module renders nothing).
+  getPortalAcceptance: (deps, caller, _p, _h, key) =>
+    key === null ? Promise.resolve(noPortalRequest()) : getPortalAcceptance(deps, caller, key),
+  confirmDelivery: (deps, caller, _p, _h, key) =>
+    key === null ? Promise.resolve(noPortalRequest()) : confirmDelivery(deps, caller, key),
+  reportGap: (deps, caller, p, _h, key) =>
+    key === null ? Promise.resolve(noPortalRequest()) : reportGap(deps, caller, key, p['note']),
   // Issue-panel functions: the issue comes from the platform context (`host`), never the payload.
   getIssueContext: (deps, caller, _p, host) =>
     host === null ? Promise.resolve(noHost()) : getIssueContext(deps, caller, host),
@@ -184,6 +214,8 @@ export async function handleApiRequest(
   payload: unknown,
   /** Platform-supplied host issue (issue-context module only); validated, never taken from `payload`. */
   host: unknown = null,
+  /** Platform-supplied JSM request key (portal module only); validated, never taken from `payload`. */
+  portalRequestKey: unknown = null,
 ): Promise<ApiResponse> {
   // Fail closed: no platform-supplied identity, no access (even to read-only data).
   const accountId =
@@ -204,7 +236,11 @@ export async function handleApiRequest(
     };
   }
   try {
-    const result = await handler(deps, { accountId }, asPayload(payload), asHostIssue(host));
+    const key =
+      typeof portalRequestKey === 'string' && ISSUE_KEY_RE.test(portalRequestKey)
+        ? portalRequestKey
+        : null;
+    const result = await handler(deps, { accountId }, asPayload(payload), asHostIssue(host), key);
     if (result.ok) return { ok: true, data: result.value };
     const { code, message, field } = result.error;
     return { ok: false, error: { code, message, field } };

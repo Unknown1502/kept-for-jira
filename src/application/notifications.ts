@@ -138,6 +138,20 @@ export async function deliverNotification(
   }
   if (sent.delivered) {
     await deps.notifications.markSent(key, sent.commentId, deps.clock.now());
+    // The delivery is part of the commitment's history (deterministic id: one entry per transition).
+    await appendAudit(deps, {
+      id: deterministicUuid(
+        `notification-sent:${key.commitmentId}:${key.fromStatus}:${key.toStatus}:${key.onDate}`,
+      ),
+      commitmentId: key.commitmentId,
+      type: 'OWNER_NOTIFIED',
+      actor: SYSTEM_ACTOR,
+      before: null,
+      after: { status: key.toStatus, issueKey: notification.issueKey },
+      correlationId,
+    }).catch(() => {
+      deps.logger.warn('notification.audit_deferred', { commitmentId: key.commitmentId });
+    });
     return 'SENT';
   }
   const permanent = sent.reason !== 'NOT_CONNECTED';

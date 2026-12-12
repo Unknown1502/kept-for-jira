@@ -8,6 +8,7 @@
 import { DatabaseSync } from 'node:sqlite';
 
 import { MIGRATIONS } from '../../src/infrastructure/forge-sql/migrations/definitions';
+import type { MigrationDefinition } from '../../src/infrastructure/forge-sql/migrations/definitions';
 import type {
   SqlExecutor,
   SqlRow,
@@ -65,11 +66,19 @@ export interface SqliteHarness {
   readonly executor: SqlExecutor;
   readonly statements: { sql: string; params: readonly SqlValue[] }[];
   raw(sql: string, params?: readonly SqlValue[]): SqlRow[];
+  /** Applies one more migration (for upgrade tests that start from an older schema). */
+  migrate(m: MigrationDefinition): void;
 }
 
-export function createSqliteHarness(): SqliteHarness {
+/** `migrations` defaults to all of them; pass a prefix to start from an older schema. */
+export function createSqliteHarness(
+  migrations: readonly MigrationDefinition[] = MIGRATIONS,
+): SqliteHarness {
   const db = new DatabaseSync(':memory:');
-  for (const m of MIGRATIONS) for (const ddl of migrationToSqlite(m.statement)) db.exec(ddl);
+  const migrate = (m: MigrationDefinition): void => {
+    for (const ddl of migrationToSqlite(m.statement)) db.exec(ddl);
+  };
+  for (const m of migrations) migrate(m);
   const statements: { sql: string; params: readonly SqlValue[] }[] = [];
 
   const executor: SqlExecutor = {
@@ -105,5 +114,6 @@ export function createSqliteHarness(): SqliteHarness {
     executor,
     statements,
     raw: (statement, params = []) => db.prepare(statement).all(...params),
+    migrate,
   };
 }

@@ -272,6 +272,16 @@ export class SqlEvaluationRepository implements EvaluationRepository {
     return rows[0] === undefined ? null : rowToEvaluation(rows[0]);
   }
 
+  async history(commitmentId: string, limit: number): Promise<readonly StoredEvaluation[]> {
+    const n = Math.min(Math.max(Math.trunc(limit), 1), 100);
+    const rows = await this.db.query(
+      `SELECT ${EVAL_COLUMNS} FROM evaluation WHERE commitment_id = ?
+       ORDER BY computed_at DESC, id DESC LIMIT ${String(n)}`,
+      [commitmentId],
+    );
+    return rows.map(rowToEvaluation);
+  }
+
   async latestFor(
     commitmentIds: readonly string[],
   ): Promise<ReadonlyMap<string, StoredEvaluation>> {
@@ -711,6 +721,29 @@ export class SqlSettingsRepository implements SettingsRepository {
          updated_at = VALUES(updated_at), updated_by = VALUES(updated_by)`,
       [key, value, when, actor],
     );
+  }
+
+  async compareAndSet(
+    key: string,
+    expected: string | null,
+    next: string,
+    actor: string,
+    at: IsoInstant,
+  ): Promise<boolean> {
+    const when = instantToSql(at);
+    const result =
+      expected === null
+        ? await this.db.execute(
+            `INSERT IGNORE INTO settings (setting_key, setting_value, updated_at, updated_by)
+             VALUES (?, ?, ?, ?)`,
+            [key, next, when, actor],
+          )
+        : await this.db.execute(
+            `UPDATE settings SET setting_value = ?, updated_at = ?, updated_by = ?
+             WHERE setting_key = ? AND setting_value = ?`,
+            [next, when, actor, key, expected],
+          );
+    return result.affectedRows > 0;
   }
 
   async claimPendingAudit(event: AuditEvent): Promise<boolean> {

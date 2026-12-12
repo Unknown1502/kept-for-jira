@@ -304,6 +304,15 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
             .sort((a, b) => a.computedAt.localeCompare(b.computedAt))
             .at(-1) ?? null,
         ),
+      history: (c, limit) =>
+        Promise.resolve(
+          world.evaluations
+            .map((e, i) => ({ e, i }))
+            .filter(({ e }) => e.commitmentId === c)
+            .sort((a, b) => b.e.computedAt.localeCompare(a.e.computedAt) || b.i - a.i)
+            .slice(0, limit)
+            .map(({ e }) => e),
+        ),
       latestFor: (ids) => {
         const out = new Map<string, StoredEvaluation>();
         for (const id of ids) {
@@ -560,6 +569,12 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
         if (world.behaviour.settingsWriteFails) return Promise.reject(new Error('tidb timeout'));
         world.settings.set(k, v);
         return Promise.resolve();
+      },
+      compareAndSet: (k, expected, next) => {
+        const cur = world.settings.get(k) ?? null;
+        if (cur !== expected) return Promise.resolve(false);
+        world.settings.set(k, next);
+        return Promise.resolve(true);
       },
       claimPendingAudit: (event) => {
         if (world.pendingSettingsAudit !== null) return Promise.resolve(false);

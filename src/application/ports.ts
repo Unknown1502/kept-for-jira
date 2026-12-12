@@ -134,6 +134,8 @@ export interface EvaluationRepository {
   /** Idempotent on `id` (deterministic from commitment + inputs hash). */
   append(evaluation: StoredEvaluation): Promise<void>;
   latest(commitmentId: string): Promise<StoredEvaluation | null>;
+  /** The most recent `limit` evaluations of one commitment, newest first. */
+  history(commitmentId: string, limit: number): Promise<readonly StoredEvaluation[]>;
   latestFor(commitmentIds: readonly string[]): Promise<ReadonlyMap<string, StoredEvaluation>>;
 }
 
@@ -223,6 +225,17 @@ export interface AcceptanceRepository {
 export interface SettingsRepository {
   get(key: string): Promise<string | null>;
   set(key: string, value: string, actor: string, at: IsoInstant): Promise<void>;
+  /**
+   * Single-statement compare-and-set: writes `next` only if the stored value is still `expected`
+   * (`null` = the key must not exist yet). Used for counters such as the C-### reference sequence.
+   */
+  compareAndSet(
+    key: string,
+    expected: string | null,
+    next: string,
+    actor: string,
+    at: IsoInstant,
+  ): Promise<boolean>;
   /**
    * The single settings outbox slot (ADR 0007). Claimed with the event BEFORE the settings are
    * written, so the event is a redo log. False when the slot is already taken.
@@ -443,6 +456,11 @@ export interface Deps {
   readonly inbox: EventInbox;
   readonly propertySync: PropertySyncQueue;
   readonly eventResolver: EventResolver;
+  /**
+   * Demo installations (the local preview and a seeded demo site) label the clock and simulated
+   * Jira events as such. Never set in a production installation.
+   */
+  readonly demo?: boolean;
 }
 
 /** Identity comes from the Forge invocation context, never from a request payload. */

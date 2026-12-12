@@ -31,17 +31,11 @@ import {
   statusChangeLabel,
 } from './issue-view-model';
 import { ErrorBanner, Loading, StatusLozenge } from './parts';
-import { formatMoney, statusStyle } from './view-model';
+import { statusStyle } from './view-model';
 
 const statusName = (s: string): string => statusStyle(s).label;
 
-function CommitmentCard({
-  row,
-  currency,
-}: {
-  row: IssueCommitmentRow;
-  currency: string;
-}): ReactNode {
+function CommitmentCard({ row }: { row: IssueCommitmentRow }): ReactNode {
   return (
     <Box>
       <Stack space="space.050">
@@ -56,7 +50,7 @@ function CommitmentCard({
           Promised {row.dueDate} · Forecast {row.forecastDate ?? 'none'} ·{' '}
           {slackLabel(row.slackDays)}
         </Text>
-        {row.arr === undefined ? null : <Text>ARR {formatMoney(row.arr, currency)}</Text>}
+        {row.arrText === undefined ? null : <Text>ARR {row.arrText}</Text>}
         <Text>{row.explanation}</Text>
         {row.evidence === 'COMPLETE' ? null : (
           <Text>
@@ -84,13 +78,7 @@ function nextActionText(action: string): string {
   return map[action] ?? 'review';
 }
 
-function SimulationPanel({
-  currency,
-  disabled,
-}: {
-  currency: string;
-  disabled: boolean;
-}): ReactNode {
+function SimulationPanel({ disabled }: { disabled: boolean }): ReactNode {
   const [days, setDays] = useState(14);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SimulationResult | null>(null);
@@ -149,14 +137,6 @@ function SimulationPanel({
                 {result.hypotheticalDeliveryDate ?? '?'}
               </Text>
             )}
-            {result.exposure === undefined ? null : (
-              <Text>
-                Exposed ARR: {formatMoney(result.exposure.beforeMinor, currency)} →{' '}
-                {formatMoney(result.exposure.afterMinor, currency)} (
-                {result.exposure.changeMinor >= 0 ? '+' : '-'}
-                {formatMoney(Math.abs(result.exposure.changeMinor), currency)})
-              </Text>
-            )}
           </SectionMessage>
           {result.commitments.map((c) => (
             <Box key={c.id}>
@@ -175,7 +155,7 @@ function SimulationPanel({
                   {slackLabel(c.before.slackDays)} → {slackLabel(c.after.slackDays)} (
                   {slackChangeLabel(c.slackChangeDays)})
                 </Text>
-                {c.arr === undefined ? null : <Text>ARR {formatMoney(c.arr, currency)}</Text>}
+                {c.arrText === undefined ? null : <Text>ARR {c.arrText}</Text>}
                 <Text>{c.after.explanation}</Text>
               </Stack>
             </Box>
@@ -203,19 +183,15 @@ function hasIssueKey(extension: Record<string, unknown>): boolean {
 export function IssuePanel(): ReactNode {
   const context = useProductContext();
   const [view, setView] = useState<IssueContextView | null>(null);
-  const [currency, setCurrency] = useState('USD');
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const [r, me] = await Promise.all([
-      callApi<IssueContextView>('getIssueContext'),
-      callApi<{ currency: string }>('whoAmI'),
-    ]);
+    // ARR arrives already formatted (editors only), so no currency lookup is needed here.
+    const r = await callApi<IssueContextView>('getIssueContext');
     setLoading(false);
-    if (me.ok) setCurrency(me.data.currency);
     if (r.ok) setView(r.data);
     else setError(r.error);
   }, []);
@@ -284,20 +260,17 @@ export function IssuePanel(): ReactNode {
               {String(view.commitments.length)} customer promise
               {view.commitments.length === 1 ? '' : 's'} depend on {view.issueKey}
             </Heading>
-            {view.exposedArr === undefined ? null : (
-              <Text>Exposed ARR {formatMoney(view.exposedArr, currency)}</Text>
-            )}
           </Inline>
           <Text>Least slack first. Each promise is judged against its own contractual date.</Text>
           {view.commitments.map((row) => (
-            <CommitmentCard key={row.id} row={row} currency={currency} />
+            <CommitmentCard key={row.id} row={row} />
           ))}
           {view.commitmentsTruncated ? (
             <Text>Only the first commitments are shown; open the Kept ledger for the rest.</Text>
           ) : null}
         </Stack>
       )}
-      <SimulationPanel currency={currency} disabled={view.commitments.length === 0} />
+      <SimulationPanel disabled={view.commitments.length === 0} />
       <Inline>
         <Button onClick={() => void load()}>Refresh</Button>
       </Inline>

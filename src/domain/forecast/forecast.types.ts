@@ -42,6 +42,8 @@ export interface AvailableIssueFact {
   readonly projectKey: string;
   /** Jira status category is Done. */
   readonly isDone: boolean;
+  /** Jira's own status name ("In Progress"), for display only. The engine never reads it. */
+  readonly statusName?: string | null;
   /** Resolution date as a calendar day in the installation time zone. */
   readonly resolutionDate: DateOnly | null;
   readonly dueDate: DateOnly | null;

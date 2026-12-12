@@ -7,6 +7,7 @@ import {
   diffPatch,
   EMPTY_FORM,
   errorMessage,
+  formatArr,
   formatMoney,
   lifecycleLabel,
   minorUnitsToInput,
@@ -112,6 +113,41 @@ describe('form payload', () => {
 
   it('diffs only what changed', () => {
     expect(diffPatch({ a: 1, b: 'x', c: null }, { a: 1, b: 'y', c: null })).toEqual({ b: 'y' });
+  });
+
+  it('a blank ARR is sent as not recorded (null), never as zero; a typed zero is a recorded zero', () => {
+    for (const blank of ['', '   ', '\t'])
+      expect(buildCommitmentPayload({ ...filled, arr: blank }, 'USD')).toMatchObject({
+        ok: true,
+        body: { arr: null },
+      });
+    expect(buildCommitmentPayload({ ...filled, arr: '0' }, 'USD')).toMatchObject({
+      ok: true,
+      body: { arr: 0 },
+    });
+  });
+
+  it('editing a promise with no ARR and leaving the box blank does not change its ARR', () => {
+    // CommitmentForm fills the box with '' when the stored ARR is null.
+    const stored = { customerName: 'Acme', arr: null };
+    const r = buildCommitmentPayload({ ...filled, customerName: 'Acme', arr: '' }, 'USD');
+    if (!r.ok) throw new Error('payload');
+    expect(diffPatch(stored, r.body)).not.toHaveProperty('arr');
+  });
+});
+
+describe('ARR display', () => {
+  it('never shows missing ARR as an amount, and says why it is missing', () => {
+    expect(formatArr(null, 'USD', true)).toBe('Not in source');
+    expect(formatArr(null, 'USD', false)).toBe('Not set');
+    for (const shown of [formatArr(null, 'USD', true), formatArr(null, 'JPY', false)])
+      expect(shown).not.toMatch(/\d|\$|¥/);
+  });
+
+  it('shows a recorded zero as an amount, distinct from not recorded', () => {
+    expect(formatArr(0, 'USD', false)).toBe('$0.00');
+    expect(formatArr(24_000_000, 'USD', true)).toBe('$240,000.00');
+    expect(formatArr(240_000, 'JPY', false)).toBe('¥240,000');
   });
 });
 

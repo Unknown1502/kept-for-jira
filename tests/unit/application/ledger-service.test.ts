@@ -6,6 +6,7 @@ import {
   getCommitment,
   linkIssue,
   listCommitments,
+  MIN_WAIVER_REASON,
   renegotiateCommitment,
   unlinkIssue,
   updateCommitment,
@@ -53,7 +54,7 @@ describe('authorization and ARR redaction (security boundary)', () => {
     expect(serialised).not.toContain('arr');
     expect(serialised).not.toContain('24000000');
     expect(serialised).not.toContain('MSA 4.2');
-    expect(list.value.exposure).toBeUndefined();
+    expect(Object.keys(list.value)).toEqual(['items', 'total']);
     const item = list.value.items[0];
     expect(item).toBeDefined();
     expect(Object.prototype.hasOwnProperty.call(item, 'arr')).toBe(false);
@@ -68,11 +69,15 @@ describe('authorization and ARR redaction (security boundary)', () => {
     }
   });
 
-  it('editors do receive ARR and exposure', async () => {
-    const { world } = await activeLinkedCommitment();
+  it('editors receive ARR per row but never a summed exposure total (v2 rule)', async () => {
+    const { world, commitment } = await activeLinkedCommitment();
+    patchCommitment(world, commitment.id, { riskStatus: 'AT_RISK' });
     const list = await listCommitments(world.deps, EDITOR, {});
-    expect(list.ok && 'arr' in (list.value.items[0] ?? {})).toBe(true);
-    expect(list.ok && list.value.exposure).toBeDefined();
+    if (!list.ok) throw new Error(list.error.message);
+    expect(list.value.items[0]).toMatchObject({ arr: 24_000_000 });
+    // Only the page and its count: no exposure, exposedArr or any other ARR aggregate.
+    expect(Object.keys(list.value)).toEqual(['items', 'total']);
+    expect(JSON.stringify(list.value)).not.toMatch(/exposure|exposed/i);
   });
 
   it('fails closed when the editor-group lookup itself fails', async () => {
@@ -236,6 +241,24 @@ describe('renegotiation and waiver (history preserved)', () => {
     );
     expect(again.ok).toBe(false);
   });
+
+  it('waiver reason boundary: 14 trimmed characters refused, 15 accepted, padding does not count', async () => {
+    const { world, commitment } = await activeLinkedCommitment();
+    const attempt = (reason: unknown) =>
+      waiveCommitment(world.deps, EDITOR, commitment.id, commitment.rowVersion, reason);
+    const fourteen = 'a'.repeat(MIN_WAIVER_REASON - 1);
+    for (const reason of [fourteen, `   ${fourteen}   `, `\t${fourteen}\n`, 15, null, undefined]) {
+      const r = await attempt(reason);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toMatchObject({ code: 'VALIDATION_FAILED', field: 'reason' });
+    }
+    // Nothing was written by any refused attempt.
+    expect(world.commitments.get(commitment.id)?.lifecycleState).toBe('ACTIVE');
+    expect(world.audit.some((a) => a.type === 'COMMITMENT_WAIVED')).toBe(false);
+
+    const accepted = await attempt('b'.repeat(MIN_WAIVER_REASON));
+    expect(accepted.ok && accepted.value.lifecycleState).toBe('WAIVED');
+  });
 });
 
 describe('links', () => {
@@ -294,6 +317,9 @@ describe('ledger views, filters and sorting', () => {
     expect((await titles('active')).includes('Done')).toBe(false);
     expect((await titles('all')).length).toBe(5);
     expect((await listCommitments(world.deps, EDITOR, { preset: 'nonsense' })).ok).toBe(false);
+    // Inherited Object.prototype names are not views.
+    for (const preset of ['constructor', 'toString', '__proto__', 42, { all: true }])
+      expect((await listCommitments(world.deps, EDITOR, { preset })).ok).toBe(false);
     expect((await listCommitments(world.deps, EDITOR, { sortBy: 'arr' })).ok).toBe(false);
   });
 
@@ -312,12 +338,13 @@ describe('ledger views, filters and sorting', () => {
     expect(huge.ok && huge.value.items.length).toBe(5);
   });
 
-  it('exposure counts AT_RISK/BREACHED only, and excludes synthetic data by default analytics rule', async () => {
+  it('a breached, at-risk ledger still carries no exposure total for any filter', async () => {
     const { world, commitment } = await activeLinkedCommitment();
-    patchCommitment(world, commitment.id, { riskStatus: 'AT_RISK' });
-    const r = await listCommitments(world.deps, EDITOR, {});
-    expect(r.ok && r.value.exposure?.totalExposedMinor).toBe(24_000_000);
-    const real = await listCommitments(world.deps, EDITOR, { includeSynthetic: false });
-    expect(real.ok && real.value.exposure?.totalExposedMinor).toBe(24_000_000);
+    patchCommitment(world, commitment.id, { riskStatus: 'BREACHED' });
+    for (const query of [{}, { includeSynthetic: false }, { preset: 'breached' }]) {
+      const r = await listCommitments(world.deps, EDITOR, query);
+      if (!r.ok) throw new Error(r.error.message);
+      expect(Object.keys(r.value)).toEqual(['items', 'total']);
+    }
   });
 });

@@ -111,7 +111,7 @@ describe('getIssueContext: shared epic aggregation', () => {
     });
     expect(['ON_TRACK', 'WATCH']).toContain(globex?.status);
     expect(globex?.status).toBe('ON_TRACK');
-    expect(acme?.reference).toMatch(/^K-[0-9A-F]{8}$/);
+    expect(acme?.reference).toMatch(/^C-1\d{2}$/); // sequential per site since v013
     expect(r.value.hostIssue).toMatchObject({ state: 'OK', isDone: false });
   });
 
@@ -139,7 +139,7 @@ describe('getIssueContext: shared epic aggregation', () => {
       EDITOR,
       c101,
       current?.rowVersion ?? 0,
-      'cancelled',
+      'Customer cancelled the scope',
     );
     expect(w.ok).toBe(true);
     const r = await getIssueContext(world.deps, EDITOR, PLAT12);
@@ -219,7 +219,7 @@ describe('getIssueContext: missing, deleted, inaccessible and partial Jira data 
 });
 
 describe('getIssueContext: ARR is editor-only and absent, not hidden', () => {
-  it('editors see ARR per row and the exposed total', async () => {
+  it('editors see ARR per row, formatted in whole dollars, and no summed exposure', async () => {
     const { world, jira } = await seeded();
     jira.issues['PLAT-12'] = issue({
       issueId: '10001',
@@ -227,8 +227,11 @@ describe('getIssueContext: ARR is editor-only and absent, not hidden', () => {
       fixVersions: [version('4.2', '2027-02-12')],
     });
     const r = await getIssueContext(world.deps, EDITOR, PLAT12);
-    expect(r.ok && r.value.commitments.map((c) => c.arr)).toEqual([24_000_000, 18_000_000]);
-    expect(r.ok && r.value.exposedArr).toBe(24_000_000); // only Acme is AT_RISK
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.commitments.map((c) => c.arr)).toEqual([24_000_000, 18_000_000]);
+    expect(r.value.commitments.map((c) => c.arrText)).toEqual(['$240,000', '$180,000']);
+    expect(Object.keys(r.value)).not.toContain('exposedArr');
+    expect(JSON.stringify(r.value)).not.toMatch(/exposure|exposed/i);
   });
 
   it('non-editors get no ARR key anywhere in the payload', async () => {
@@ -241,7 +244,7 @@ describe('getIssueContext: ARR is editor-only and absent, not hidden', () => {
     const r = await getIssueContext(world.deps, VIEWER, PLAT12);
     if (!r.ok) throw new Error('expected ok');
     const json = JSON.stringify(r.value);
-    for (const banned of ['"arr"', 'exposedArr', '24000000', '18000000']) {
+    for (const banned of ['"arr"', 'arrText', 'exposedArr', '24000000', '18000000', '$240,000']) {
       expect(json).not.toContain(banned);
     }
     for (const row of r.value.commitments) expect(Object.keys(row)).not.toContain('arr');
@@ -312,11 +315,9 @@ describe('simulateSlip', () => {
       statusChanged: false,
       after: { status: 'ON_TRACK', slackDays: 31 },
     });
-    expect(r.value.exposure).toEqual({
-      beforeMinor: 0,
-      afterMinor: 24_000_000,
-      changeMinor: 24_000_000,
-    });
+    // v2: the simulation reports per-promise changes only, never an ARR-at-risk total.
+    expect(Object.keys(r.value)).not.toContain('exposure');
+    expect(JSON.stringify(r.value)).not.toMatch(/exposure|exposed/i);
     expect(r.value.explanation).toContain('Acme Health');
   });
 

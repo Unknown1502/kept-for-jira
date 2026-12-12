@@ -34,7 +34,7 @@ import {
 } from './parts';
 import type { TextEvent } from './parts';
 import { LinkedWork } from './LinkedWork';
-import { auditLabel, describeAuditChange, formatMoney } from './view-model';
+import { auditLabel, describeAuditChange, formatArr } from './view-model';
 
 type Dialog = null | 'renegotiate' | 'waive';
 
@@ -217,7 +217,7 @@ export function DetailView({ id, isEditor, currency, onBack, onEdit }: Props): R
         {editorView !== null ? (
           <Stack space="space.100">
             <Row label="ARR">
-              <Text>{formatMoney(editorView.arr, currency)}</Text>
+              <Text>{formatArr(editorView.arr, currency, c.isSynthetic)}</Text>
             </Row>
             {editorView.sourceRef !== null ? (
               <Row label="Contract">

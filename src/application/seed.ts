@@ -4,6 +4,7 @@ import { deterministicUuid } from '../domain/shared/ids';
 import { ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
 import type { Caller, Deps } from './ports';
+import { reserveThrough } from './references';
 import { persistChange, requireEditor } from './support';
 
 /** Synthetic scenario "Northwind Analytics" (research PDF, section 15). All names are fictional. */
@@ -12,14 +13,15 @@ interface SeedRow {
   readonly customerName: string;
   readonly title: string;
   readonly dueDate: string;
-  readonly arrMinor: number;
+  /** `null`: the source gives no ARR (shown as "Not in source"). */
+  readonly arrMinor: number | null;
   readonly consequence: string | null;
 }
 
 export const DEMO_ROWS: readonly SeedRow[] = [
   {
     ref: 'C-101',
-    customerName: 'Acme Health (demo)',
+    customerName: 'Acme Health',
     title: 'Scheduled PDF reports',
     dueDate: '2027-01-31',
     arrMinor: 24_000_000,
@@ -27,7 +29,7 @@ export const DEMO_ROWS: readonly SeedRow[] = [
   },
   {
     ref: 'C-104',
-    customerName: 'Globex Logistics (demo)',
+    customerName: 'Globex Logistics',
     title: 'Scheduled PDF reports',
     dueDate: '2027-03-15',
     arrMinor: 18_000_000,
@@ -35,15 +37,15 @@ export const DEMO_ROWS: readonly SeedRow[] = [
   },
   {
     ref: 'C-102',
-    customerName: 'Globex Logistics (demo)',
+    customerName: 'Globex Logistics',
     title: 'Bulk CSV import of shipment manifests',
     dueDate: '2027-02-15',
-    arrMinor: 0,
+    arrMinor: null,
     consequence: null,
   },
   {
     ref: 'C-103',
-    customerName: 'Initech (demo)',
+    customerName: 'Initech',
     title: 'Multi-currency invoicing',
     dueDate: '2027-03-01',
     arrMinor: 9_500_000,
@@ -51,7 +53,7 @@ export const DEMO_ROWS: readonly SeedRow[] = [
   },
   {
     ref: 'C-105',
-    customerName: 'Umbrella Retail (demo)',
+    customerName: 'Umbrella Retail',
     title: 'Custom report branding',
     dueDate: '2026-12-10',
     arrMinor: 6_000_000,
@@ -73,6 +75,8 @@ export async function seedDemoScenario(
   deps: Deps,
   caller: Caller,
   ownerAccountId: string,
+  /** Optional per-reference owners (the source names an owner only for some promises). */
+  owners: Readonly<Record<string, string>> = {},
 ): Promise<Result<SeedSummary>> {
   const allowed = await requireEditor(deps, caller);
   if (!allowed.ok) return allowed;
@@ -92,10 +96,10 @@ export async function seedDemoScenario(
         dueDate: row.dueDate,
         arr: row.arrMinor,
         consequence: row.consequence,
-        ownerAccountId,
+        ownerAccountId: owners[row.ref] ?? ownerAccountId,
         sourceRef: `DEMO ${row.ref}`,
       },
-      { id, now: deps.clock.now(), actor: caller.accountId, isSynthetic: true },
+      { id, now: deps.clock.now(), actor: caller.accountId, isSynthetic: true, reference: row.ref },
     );
     if (!draft.ok) return draft;
     const active = transition(draft.value, {
@@ -115,6 +119,7 @@ export async function seedDemoScenario(
         correlationId: deps.ids(),
       },
     });
+    await reserveThrough(deps, row.ref, caller.accountId);
     created.push(row.ref);
   }
   return ok({ created, alreadyPresent });

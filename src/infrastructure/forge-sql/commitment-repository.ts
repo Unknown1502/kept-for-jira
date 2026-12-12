@@ -12,6 +12,7 @@ import type { AuditEvent } from '../../domain/audit/audit-event';
 import { LIFECYCLE_STATES } from '../../domain/commitments/commitment.entity';
 import type { Commitment } from '../../domain/commitments/commitment.entity';
 import type { EvaluationStatus } from '../../domain/forecast/forecast.types';
+import type { MinorUnits } from '../../domain/shared/money';
 import { parseUuid } from '../../domain/shared/ids';
 import {
   outboxIdPrefix,
@@ -37,7 +38,7 @@ export const EVALUATION_STATUSES: readonly EvaluationStatus[] = [
 const COLUMNS = `id, customer_org_id, customer_name, customer_key, title, description, due_date,
   grace_days, arr_cents, consequence, owner_account_id, lifecycle_state, risk_status, source_ref,
   is_synthetic, delivery_cycle, row_version, activated_at, created_at, created_by, updated_at,
-  updated_by`;
+  updated_by, arr_recorded, reference`;
 
 const MAX_LIMIT = 200;
 const OPEN_STATES = ['ACTIVE', 'DELIVERED_PENDING_ACCEPTANCE'] as const;
@@ -56,6 +57,7 @@ export function rowToCommitment(row: SqlRow): Commitment {
   const r = new RowReader(TABLE, row);
   return {
     id: r.uuid('id'),
+    reference: r.stringOrNull('reference', 16),
     customerOrgId: r.stringOrNull('customer_org_id', 64),
     customerName: r.string('customer_name', 255),
     customerKey: r.string('customer_key', 320),
@@ -63,7 +65,8 @@ export function rowToCommitment(row: SqlRow): Commitment {
     description: r.stringOrNull('description'),
     dueDate: r.date('due_date'),
     graceDays: r.int('grace_days'),
-    arr: r.money('arr_cents'),
+    // v012: arr_recorded = 0 means "not set"; NULL (rows from before v012) and 1 mean recorded.
+    arr: r.intOrNull('arr_recorded') === 0 ? null : r.money('arr_cents'),
     consequence: r.stringOrNull('consequence', 1000),
     ownerAccountId: r.string('owner_account_id', 128),
     lifecycleState: r.oneOf('lifecycle_state', LIFECYCLE_STATES),
@@ -129,7 +132,7 @@ function commitmentValues(c: Commitment): SqlValue[] {
     c.description,
     c.dueDate,
     c.graceDays,
-    minorUnitsToSql(c.arr),
+    minorUnitsToSql(c.arr ?? (0 as MinorUnits)),
     c.consequence,
     c.ownerAccountId,
     c.lifecycleState,
@@ -143,6 +146,8 @@ function commitmentValues(c: Commitment): SqlValue[] {
     c.createdBy,
     instantToSql(c.updatedAt),
     c.updatedBy,
+    c.arr === null ? 0 : 1,
+    c.reference,
   ];
 }
 
@@ -153,7 +158,7 @@ export class SqlCommitmentRepository implements CommitmentRepository {
     // Plain INSERT (not IGNORE): an existing id must surface as DUPLICATE, never as success.
     await this.db.execute(
       `INSERT INTO commitment (${COLUMNS}, pending_audit)
-       VALUES (${Array.from({ length: 23 }, () => '?').join(', ')})`,
+       VALUES (${Array.from({ length: 25 }, () => '?').join(', ')})`,
       [...commitmentValues(commitment), serializeAuditEvent(audit)],
     );
   }
@@ -179,7 +184,7 @@ export class SqlCommitmentRepository implements CommitmentRepository {
          owner_account_id = ?, lifecycle_state = ?, source_ref = ?, is_synthetic = ?,
          risk_status = CASE WHEN delivery_cycle <> ? THEN ? ELSE risk_status END,
          delivery_cycle = ?, row_version = ?, activated_at = ?, updated_at = ?, updated_by = ?,
-         pending_audit = ?
+         arr_recorded = ?, reference = COALESCE(reference, ?), pending_audit = ?
        WHERE id = ? AND row_version = ? AND pending_audit IS NULL`,
       [
         next.customerOrgId,
@@ -189,7 +194,7 @@ export class SqlCommitmentRepository implements CommitmentRepository {
         next.description,
         next.dueDate,
         next.graceDays,
-        minorUnitsToSql(next.arr),
+        minorUnitsToSql(next.arr ?? (0 as MinorUnits)),
         next.consequence,
         next.ownerAccountId,
         next.lifecycleState,
@@ -202,6 +207,8 @@ export class SqlCommitmentRepository implements CommitmentRepository {
         next.activatedAt === null ? null : instantToSql(next.activatedAt),
         instantToSql(next.updatedAt),
         next.updatedBy,
+        next.arr === null ? 0 : 1,
+        next.reference,
         serializeAuditEvent(audit),
         next.id,
         expectedRowVersion,

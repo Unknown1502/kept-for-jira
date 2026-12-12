@@ -3,6 +3,7 @@ dist
 coverage
 .forge
 .aqg
+.playwright-mcp
 package-lock.json
 *.pdf
 KEPT_Development_Master_Prompt.md

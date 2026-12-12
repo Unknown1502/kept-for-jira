@@ -200,7 +200,9 @@ describe('Seeder v1', () => {
     for (const c of world.commitments.values()) {
       expect(c.isSynthetic).toBe(true);
       expect(c.lifecycleState).toBe('ACTIVE');
-      expect(c.customerName).toContain('(demo)');
+      // v2: exact source names; demo data is marked by the synthetic flag and its C-1xx reference
+      expect(c.customerName).not.toContain('(demo)');
+      expect(c.reference).toMatch(/^C-10[1-5]$/);
     }
   });
 

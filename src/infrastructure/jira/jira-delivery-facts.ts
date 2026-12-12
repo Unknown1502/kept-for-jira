@@ -95,6 +95,7 @@ export function createJiraDeliveryFacts(options: {
         throw new Unavailable('FETCH_FAILED');
       }
       const isDone = categoryKey === 'done';
+      const statusName = asRecord(fields['status'])?.['name'];
 
       let resolutionDate: DateOnly | null = null;
       const resolved = fields['resolutiondate'];
@@ -120,6 +121,7 @@ export function createJiraDeliveryFacts(options: {
         role: link.role,
         projectKey,
         isDone,
+        statusName: typeof statusName === 'string' && statusName.length <= 100 ? statusName : null,
         resolutionDate,
         dueDate: optionalDate(fields, 'duedate'),
         fixVersions,
