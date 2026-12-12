@@ -53,3 +53,21 @@ domain (pure)                       — no @forge/*, no node:*, no I/O, no clock
 - All external input (events, REST responses, CSV, Rovo inputs) is runtime-validated at the boundary;
   domain validators accept `unknown` and never throw on malformed data.
 - Errors are values (`Result<T, DomainError>`) inside the domain; adapters convert to responses.
+
+## Jira adapters (Stage 2)
+
+`infrastructure/jira/` holds one seam (`JiraGateway`: five fixed REST operations; `forge-jira-gateway.ts`
+is the only file that imports `@forge/api` for product calls) and three adapters built on it:
+
+- `createJiraDeliveryFacts` (`DeliveryFactsProvider`): per linked issue, status category, resolution
+  day in the installation time zone, due date, fix versions (release data from the version resource),
+  open children via `parent = KEY AND statusCategory != Done` (cursor paging, 5 pages max, then
+  `childrenTruncated`). Runs as the **app** (system evaluation, daily sweep). Every failure becomes an
+  `UNAVAILABLE` issue fact with a reason; the evaluator turns that into UNKNOWN, never green.
+- `createJiraIssueDirectory` (`IssueDirectory` + `IssueSearch`): runs as the **invoking user** and refuses
+  to answer for any other account.
+- `createJiraPropertyWriter` (`IssuePropertyWriter`): `PUT`/`DELETE` of `kept-commitments`
+  (`{active, due, status}`, no ARR), idempotent. SQL stays the source of truth; the property is a derived
+  index repaired by recompute and the sweep.
+
+Transient 429/503 are retried at most twice (<= 5 s each). Facts are never cached across invocations.

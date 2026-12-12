@@ -105,11 +105,43 @@ describe('manifest.yml contract', () => {
     expect(existsSync(resolve(root, resource?.path ?? 'missing'))).toBe(true);
   });
 
-  it('requests only the read scopes the authorizer needs (least privilege, no write scopes)', () => {
-    expect(manifest.permissions?.scopes).toEqual(['read:jira-user', 'read:jira-work']);
+  it('requests exactly the scopes the adapters use; the only write scope is the issue property', () => {
+    expect(manifest.permissions?.scopes).toEqual([
+      'read:jira-user',
+      'read:jira-work',
+      'write:jira-work',
+    ]);
     expect(
-      manifest.permissions?.scopes?.some((scope) => /^(write|delete|manage):/.test(scope)),
+      manifest.permissions?.scopes?.some((scope) => /^(delete|manage|admin):/.test(scope)),
     ).toBe(false);
+    // The single write call site is the derived property; nothing else may PUT/POST/DELETE to Jira.
+    const gateway = readFileSync(
+      resolve(root, 'src/infrastructure/jira/forge-jira-gateway.ts'),
+      'utf8',
+    );
+    const writes = [...gateway.matchAll(/method: '(PUT|POST|DELETE|PATCH)'/g)].map((m) => m[1]);
+    expect(writes.sort()).toEqual(['DELETE', 'POST', 'PUT']); // POST = read-only search/jql
+    expect(gateway).toContain('/rest/api/3/search/jql');
+  });
+
+  it('declares the kept-commitments entity property with the documented JQL aliases', () => {
+    const props = (
+      manifest.modules as unknown as {
+        'jira:entityProperty'?: {
+          propertyKey: string;
+          entityType: string;
+          values: { path: string; type: string; searchAlias: string }[];
+        }[];
+      }
+    )['jira:entityProperty'];
+    expect(props).toHaveLength(1);
+    expect(props?.[0]?.propertyKey).toBe('kept-commitments');
+    expect(props?.[0]?.entityType).toBe('issue');
+    expect(props?.[0]?.values.map((v) => [v.searchAlias, v.type, v.path])).toEqual([
+      ['keptActive', 'number', 'active'],
+      ['keptDue', 'date', 'due'],
+      ['keptStatus', 'string', 'status'],
+    ]);
   });
 
   it('the daily trigger runs the sweep (which also repairs the audit outbox)', () => {

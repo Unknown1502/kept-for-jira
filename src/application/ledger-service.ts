@@ -12,10 +12,19 @@ import { conflict, notFound, validationError } from '../domain/shared/domain-err
 import { parseDateOnly } from '../domain/shared/dates';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
-import type { Caller, CommitmentFilter, CommitmentLink, Deps, PageRequest, SortKey } from './ports';
+import type {
+  Caller,
+  CommitmentFilter,
+  CommitmentLink,
+  Deps,
+  IssueSummary,
+  PageRequest,
+  SortKey,
+} from './ports';
 import { loadAuditEntries } from './audit-history';
 import type { AuditEntry } from './audit-history';
 import { isEditor, persistChange, requireEditor, settlePendingFor } from './support';
+import { syncIssueProperty } from './issue-property-sync';
 import { linkAddedPayload } from './redo-events';
 import { toView } from './views';
 import type { CommitmentView, EditorCommitmentView } from './views';
@@ -296,8 +305,26 @@ export async function linkIssue(
     },
   });
   if (cas !== 'OK') return err(cas === 'NOT_FOUND' ? notFound('Commitment') : conflict(STALE));
+  await syncIssueProperty(deps, link.issueId);
   await requestRecompute(deps, commitmentId, 'link_added');
   return ok(link);
+}
+
+/** Editors pick work to link by searching Jira as themselves; Jira decides what they may see. */
+export async function searchIssues(
+  deps: Deps,
+  caller: Caller,
+  query: unknown,
+): Promise<Result<readonly IssueSummary[]>> {
+  const allowed = await requireEditor(deps, caller);
+  if (!allowed.ok) return allowed;
+  if (typeof query !== 'string' || query.trim().length < 2 || query.length > 100) {
+    return err(validationError('query', 'Type at least 2 characters (at most 100).'));
+  }
+  const found = await deps.issueSearch.search(caller.accountId, query, 10);
+  return found.ok
+    ? ok(found.issues)
+    : err(validationError('query', 'Jira could not be searched right now. Try again.'));
 }
 
 export async function unlinkIssue(
@@ -331,6 +358,7 @@ export async function unlinkIssue(
     },
   });
   if (cas !== 'OK') return err(cas === 'NOT_FOUND' ? notFound('Commitment') : conflict(STALE));
+  await syncIssueProperty(deps, issueId);
   await requestRecompute(deps, commitmentId, 'link_removed');
   return ok(null);
 }

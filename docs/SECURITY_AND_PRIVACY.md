@@ -56,3 +56,16 @@ whitelisted projection (ADR 0004). Evaluations store compact input snapshots (is
 Nothing is silenced (`npm audit` still reports them). No dependency was added for convenience: the new
 runtime dependencies are exactly the Forge packages the platform requires (`@forge/api`, `@forge/resolver`,
 `@forge/react`, `@forge/bridge`) and `react` (required by `@forge/react`), all pinned.
+
+## Jira access (Stage 2)
+
+- Link/search calls run **as the invoking user** (`asUser`), so Jira's permissions decide which issues an
+  editor can link or see in the picker. A link to a hidden issue is `NOT_FOUND` (no reason is leaked).
+- Delivery facts and the derived property are read/written **as the app** (`asApp`): a viewer of the ledger
+  sees status, dates and slack derived from linked issues even for issues they cannot open themselves.
+  No issue titles or fields are returned to non-editors; only the derived evaluation. Documented trade-off.
+- Scopes: `read:jira-user`, `read:jira-work`, and **`write:jira-work`, used only to PUT/DELETE the
+  `kept-commitments` property**. A manifest test pins the exact scope list and the set of write call sites.
+- User text never reaches JQL unquoted (key match or an escaped quoted phrase); keys read from Jira are
+  re-validated before being embedded in the children query; the `route` tag blocks path manipulation.
+- Error bodies from Jira are discarded (they can echo data); only the status is kept. Logs carry ids only.

@@ -7,6 +7,23 @@ modules:
       render: native
       resolver:
         function: kept-resolver
+  # Derived index maintained by Kept (SQL stays the source of truth). Enables
+  #   keptActive > 0 ORDER BY keptDue
+  # JQL indexing behaviour and latency are NOT verified on a live site.
+  jira:entityProperty:
+    - key: kept-commitments-property
+      entityType: issue
+      propertyKey: kept-commitments
+      values:
+        - path: active
+          type: number
+          searchAlias: keptActive
+        - path: due
+          type: date
+          searchAlias: keptDue
+        - path: status
+          type: string
+          searchAlias: keptStatus
   sql:
     - key: main
       engine: mysql
@@ -41,7 +58,10 @@ permissions:
   scopes:
     # Read the invoking user's own groups (editor check) and own Administer Jira permission (settings).
     - read:jira-user
+    # Read issues, versions and search results (delivery facts, linking, issue picker).
     - read:jira-work
+    # Write the derived `kept-commitments` issue property only.
+    - write:jira-work
 app:
   runtime:
     name: nodejs24.x

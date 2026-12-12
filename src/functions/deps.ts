@@ -1,5 +1,12 @@
 import { createJiraAuthorizer } from '../infrastructure/jira/jira-authorizer';
+import { createForgeJiraGateway } from '../infrastructure/jira/forge-jira-gateway';
 import { createForgeJiraIdentity } from '../infrastructure/jira/forge-jira-identity';
+import { createJiraDeliveryFacts } from '../infrastructure/jira/jira-delivery-facts';
+import { realSleep } from '../infrastructure/jira/jira-gateway';
+import {
+  createJiraIssueDirectory,
+  createJiraPropertyWriter,
+} from '../infrastructure/jira/jira-issues';
 import { SqlCommitmentRepository } from '../infrastructure/forge-sql/commitment-repository';
 import {
   SqlAcceptanceRepository,
@@ -12,11 +19,9 @@ import {
 import { createForgeSqlExecutor } from '../infrastructure/forge-sql/sql-executor';
 import type { SqlExecutor } from '../infrastructure/forge-sql/sql-executor';
 import {
-  createNotConnectedFacts,
   notConnectedAcceptanceGateway,
   notConnectedIssues,
   notConnectedNotifier,
-  notConnectedPropertyWriter,
   notConnectedQueue,
 } from '../infrastructure/not-connected';
 import { DEFAULT_TIME_ZONE, TIME_ZONE_KEY } from '../application/settings-service';
@@ -84,6 +89,18 @@ export async function createDeps(options: DepsOptions): Promise<Deps> {
           logger,
         });
 
+  const gateway = createForgeJiraGateway();
+  // Scheduled and system runs have no invoking user, so they cannot resolve or search as one.
+  const directory =
+    options.invokerAccountId === null
+      ? null
+      : createJiraIssueDirectory({
+          gateway,
+          invokerAccountId: options.invokerAccountId,
+          sleep: realSleep,
+          logger,
+        });
+
   return {
     clock: { now: nowInstant, today: () => todayIn(timeZone) },
     ids: () => crypto.randomUUID(),
@@ -96,10 +113,19 @@ export async function createDeps(options: DepsOptions): Promise<Deps> {
     notifications: new SqlNotificationLedger(executor),
     acceptances: new SqlAcceptanceRepository(executor),
     settings,
-    facts: createNotConnectedFacts(nowInstant),
-    issues: notConnectedIssues,
+    facts: createJiraDeliveryFacts({
+      gateway,
+      now: nowInstant,
+      timeZone,
+      logger,
+      sleep: realSleep,
+    }),
+    issues: directory ?? notConnectedIssues,
+    issueSearch: directory ?? {
+      search: () => Promise.resolve({ ok: false, reason: 'FETCH_FAILED' }),
+    },
     notifier: notConnectedNotifier,
-    issueProperties: notConnectedPropertyWriter,
+    issueProperties: createJiraPropertyWriter({ gateway, sleep: realSleep }),
     acceptanceGateway: notConnectedAcceptanceGateway,
     queue: notConnectedQueue,
   };

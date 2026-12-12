@@ -86,6 +86,7 @@ export interface FakeWorld {
     settleFails: boolean;
     settingsWriteFails: boolean;
     linkWriteFails: boolean;
+    searchFails: boolean;
     reporterAccountId: string;
     resolvable: Map<string, { issueId: string; issueKey: string } | 'PERMISSION_DENIED'>;
   };
@@ -137,6 +138,7 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
       settleFails: false,
       settingsWriteFails: false,
       linkWriteFails: false,
+      searchFails: false,
       reporterAccountId: 'acct-customer-1',
       resolvable: new Map<string, { issueId: string; issueKey: string } | 'PERMISSION_DENIED'>(),
     },
@@ -394,6 +396,28 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
           return Promise.resolve({ ok: false, reason: 'PERMISSION_DENIED' });
         return Promise.resolve({ ok: true, ...hit });
       },
+    },
+    issueSearch: {
+      search: (_who, query) =>
+        world.behaviour.searchFails
+          ? Promise.resolve({ ok: false, reason: 'FETCH_FAILED' })
+          : Promise.resolve({
+              ok: true,
+              issues: [...world.behaviour.resolvable.entries()]
+                .filter(
+                  ([key, hit]) =>
+                    hit !== 'PERMISSION_DENIED' &&
+                    key.toLowerCase().includes(query.trim().toLowerCase()),
+                )
+                .map(([key, hit]) => ({
+                  issueId: (hit as { issueId: string }).issueId,
+                  issueKey: key,
+                  summary: `Summary of ${key}`,
+                  issueType: 'Epic',
+                  statusName: 'In Progress',
+                  projectKey: key.split('-')[0] ?? '',
+                })),
+            }),
     },
     notifier: {
       notifyOwner: (n) => {

@@ -226,6 +226,30 @@ export interface IssueDirectory {
   >;
 }
 
+export interface IssueSummary {
+  readonly issueId: string;
+  readonly issueKey: string;
+  readonly summary: string;
+  readonly issueType: string;
+  readonly statusName: string;
+  readonly projectKey: string;
+}
+
+/** Searches Jira *as the calling user* so only issues that user may see are offered for linking. */
+export interface IssueSearch {
+  search(
+    asAccountId: string,
+    query: string,
+    limit: number,
+  ): Promise<
+    | { readonly ok: true; readonly issues: readonly IssueSummary[] }
+    | {
+        readonly ok: false;
+        readonly reason: 'NOT_FOUND' | 'PERMISSION_DENIED' | 'RATE_LIMITED' | 'FETCH_FAILED';
+      }
+  >;
+}
+
 export interface OwnerNotification {
   readonly commitmentId: string;
   readonly ownerAccountId: string;
@@ -300,6 +324,7 @@ export interface Deps {
   readonly settings: SettingsRepository;
   readonly facts: DeliveryFactsProvider;
   readonly issues: IssueDirectory;
+  readonly issueSearch: IssueSearch;
   readonly notifier: OwnerNotifier;
   readonly issueProperties: IssuePropertyWriter;
   readonly acceptanceGateway: AcceptanceGateway;

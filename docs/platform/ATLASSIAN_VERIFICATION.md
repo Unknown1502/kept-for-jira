@@ -77,3 +77,30 @@ Source: `/access-to-forge-apps-for-unlicensed-users/` (Nov 5, 2026) — PARTIAL.
 8. Jira REST identity lookups, documented but **not called**: `GET /rest/api/3/user/groups?accountId=` (classic scope `read:jira-user`, granular `read:group:jira`; needs "Browse users and groups"; returns `[{groupId, name, self}]`) and `GET /rest/api/3/mypermissions?permissions=ADMINISTER` (scope `read:jira-work` / `read:permission:jira`; `permissions.ADMINISTER.havePermission`). Whether `asUser()` from a UI Kit resolver can call both with only those scopes is unverified.
 9. Forge SQL error shape for duplicate keys, `affectedRows` semantics, TiDB version (v008 `ADD COLUMN IF NOT EXISTS`; documented for TiDB release-8.5).
 10. `npm audit --omit=dev`: 15 transitive findings (8 high via `prosemirror-view` in the UI Kit packages); see SECURITY_AND_PRIVACY.md.
+
+## 6. Jira REST and Forge product fetch (read 2026-12-12; Stage 2)
+
+Source: Atlassian's published OpenAPI document `https://dac-static.atlassian.com/cloud/jira/platform/swagger-v3.v3.json`
+(version `1001.0.0-SNAPSHOT`), the installed `@forge/api` 8.6.0 sources, and the Forge pages
+`/apis-reference/fetch-api-product.requestjira/` and `/manifest-reference/modules/jira-entity-property/`.
+The `developer.atlassian.com/cloud/jira/platform/rest/v3/...` HTML pages are single-page apps that
+returned an empty body to the fetch tool, so the OpenAPI document is the authority used.
+**VERIFIED means documented, not observed on a live site.**
+
+| Item                                          | Verified                                                                                                                                                                                                                                                                  | Used by                                                          |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `POST /rest/api/3/search/jql`                 | Body `jql`, `fields[]`, `maxResults`, `nextPageToken`, `reconcileIssues`; response `issues`, `nextPageToken` (null on last page; expires in 7 days), `isLast`; **no `total`**; JQL must be bounded; recent updates may not be visible immediately; scope `read:jira-work` | child issues, issue picker                                       |
+| `GET /rest/api/3/issue/{id}`                  | `fields` comma list; 404 = not found **or** no permission (Jira does not distinguish); scope `read:jira-work`                                                                                                                                                             | delivery facts, link resolution                                  |
+| `GET /rest/api/3/version/{id}`                | `id`, `name`, `released` (bool), `releaseDate` (`yyyy-mm-dd`, optional), `archived`, `overdue`; scope `read:jira-work`                                                                                                                                                    | release dates (authoritative; not the copy embedded in an issue) |
+| `PUT /rest/api/3/issue/{id}/properties/{key}` | Non-empty JSON, **max 32768 chars**, key max 255; 200/201; 404 for missing issue; scope `write:jira-work`; needs Browse + Edit issues                                                                                                                                     | `kept-commitments`                                               |
+| `DELETE .../properties/{key}`                 | 204; 404 if issue or property missing; scope `write:jira-work`                                                                                                                                                                                                            | clearing the property (404 treated as already clear)             |
+| `requestJira`                                 | `asApp()` / `asUser()`; path must be built with the `route` tag; the tag rejects `..`, `/`, `\`, `?`, `#` inside a **path** parameter and `encodeURIComponent`s **query** values (read from `@forge/api/out/safeUrl.js`); `URLSearchParams` may be interpolated           | gateway                                                          |
+| Retry-After / 429                             | **Not stated** in the pages read. The gateway reads a `Retry-After` header when present and otherwise backs off 1 s, 2 s (capped at 5 s, two retries)                                                                                                                     | `withRetry`                                                      |
+| `jira:entityProperty`                         | `propertyKey`, `entityType: issue`, `values[{path,type,searchAlias}]`; types number/text/string/user/date; number supports comparison and ordering, string only `=`/`!=`; date `YYYY-MM-DD`; indexing delay **not stated**                                                | manifest                                                         |
+
+Still PENDING / BLOCKED (needs a site): whether `asApp()` may edit issues in every project (the
+property write needs Edit issues for the app user); JQL `keptActive > 0 ORDER BY keptDue` indexing and
+latency; `parent = KEY` returning epic children on both company- and team-managed projects; whether
+the version `releaseDate` is returned for versions without one (the adapter treats absence as null);
+the actual shape of 429 responses; sprint end dates (not read: needs the Agile API and a discovered
+field id).

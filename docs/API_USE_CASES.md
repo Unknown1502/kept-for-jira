@@ -35,6 +35,14 @@ through `@forge/bridge` `invoke(name, payload)`.
 Link/unlink exist as use cases (`linkIssue`, `unlinkIssue`) but are **not** exposed yet: resolving an issue
 needs the Jira adapter (Slice 3). The detail screen shows existing links read-only.
 
+### Linked work (Stage 2)
+
+| Function                          | Who     | Notes                                                                                                                                     |
+| --------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `searchIssues {query}`            | editors | 2-100 chars; runs in Jira as the caller; at most 10 results                                                                               |
+| `linkIssue {id, issueKey, role?}` | editors | resolved as the caller; re-linking is a no-op; a different role is refused; audited via the redo log (ADR 0007); syncs the issue property |
+| `unlinkIssue {id, issueId}`       | editors | soft removal; syncs/clears the issue property                                                                                             |
+
 ## Errors
 
 `VALIDATION_FAILED`, `INVALID_TRANSITION`, `INVARIANT_VIOLATION`, `REASON_REQUIRED`, `IMMUTABLE_IN_STATE`,

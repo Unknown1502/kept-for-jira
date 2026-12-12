@@ -33,6 +33,7 @@ import {
   StatusLozenge,
 } from './parts';
 import type { TextEvent } from './parts';
+import { LinkedWork } from './LinkedWork';
 import { auditLabel, describeAuditChange, formatMoney } from './view-model';
 
 type Dialog = null | 'renegotiate' | 'waive';
@@ -241,21 +242,13 @@ export function DetailView({ id, isEditor, currency, onBack, onEdit }: Props): R
         </Text>
       ) : null}
 
-      <Heading size="medium">Linked work</Heading>
-      {detail.links.length === 0 ? (
-        <Text>
-          No Jira work is linked yet. Linking is added in a later release; until then delivery
-          cannot be forecast.
-        </Text>
-      ) : (
-        <Stack space="space.050">
-          {detail.links.map((l) => (
-            <Text key={l.issueId}>
-              {l.issueKey} ({l.role === 'PRIMARY' ? 'primary' : 'supporting'})
-            </Text>
-          ))}
-        </Stack>
-      )}
+      <LinkedWork
+        commitmentId={id}
+        links={detail.links}
+        isEditor={isEditor}
+        locked={!waivable}
+        onChanged={load}
+      />
 
       {isEditor ? (
         <Inline space="space.100">

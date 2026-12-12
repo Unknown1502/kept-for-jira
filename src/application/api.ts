@@ -6,8 +6,11 @@ import {
   activateCommitment,
   createCommitment,
   getCommitment,
+  linkIssue,
   listCommitments,
   renegotiateCommitment,
+  searchIssues,
+  unlinkIssue,
   updateCommitment,
   waiveCommitment,
 } from './ledger-service';
@@ -113,6 +116,16 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       ...(p['newGraceDays'] === undefined ? {} : { newGraceDays: p['newGraceDays'] }),
     }),
   ),
+  searchIssues: (deps, caller, p) => searchIssues(deps, caller, p['query']),
+  linkIssue: withId((deps, caller, id, p) =>
+    linkIssue(deps, caller, id, p['issueKey'], p['role'] ?? 'PRIMARY'),
+  ),
+  unlinkIssue: withId((deps, caller, id, p) => {
+    const issueId = p['issueId'];
+    return typeof issueId === 'string'
+      ? unlinkIssue(deps, caller, id, issueId)
+      : Promise.resolve(bad('issueId', 'issueId is required.'));
+  }),
   previewEvaluation: withId((deps, caller, id) => previewEvaluation(deps, caller, id)),
   reevaluateCommitment: withId((deps, caller, id) => reevaluateCommitment(deps, caller, id)),
   getSettings: (deps, caller) => getSettings(deps, caller),
