@@ -226,9 +226,9 @@ describe('notification ledger', () => {
     const ledger = new SqlNotificationLedger(createSqliteHarness().executor);
     const now = instant('2026-12-12T09:00:00.000Z');
     const results = await Promise.all([
-      ledger.claim(KEY, now, OPTS),
-      ledger.claim(KEY, now, OPTS),
-      ledger.claim(KEY, now, OPTS),
+      ledger.claim(KEY, now, OPTS, '{}'),
+      ledger.claim(KEY, now, OPTS, '{}'),
+      ledger.claim(KEY, now, OPTS, '{}'),
     ]);
     expect(results.filter((r) => r === 'CLAIMED')).toHaveLength(1);
     expect(results.filter((r) => r === 'IN_PROGRESS')).toHaveLength(2);
@@ -237,32 +237,38 @@ describe('notification ledger', () => {
   it('a sent notification is never sent again', async () => {
     const ledger = new SqlNotificationLedger(createSqliteHarness().executor);
     const now = instant('2026-12-12T09:00:00.000Z');
-    await ledger.claim(KEY, now, OPTS);
+    await ledger.claim(KEY, now, OPTS, '{}');
     await ledger.markSent(KEY, 'comment-1', now);
-    expect(await ledger.claim(KEY, instant('2026-12-12T23:00:00.000Z'), OPTS)).toBe('ALREADY_SENT');
+    expect(await ledger.claim(KEY, instant('2026-12-12T23:00:00.000Z'), OPTS, '{}')).toBe(
+      'ALREADY_SENT',
+    );
   });
 
   it('reclaims after a failure or an expired lease, and stops at max attempts', async () => {
     const ledger = new SqlNotificationLedger(createSqliteHarness().executor);
     let now = instant('2026-12-12T09:00:00.000Z');
-    expect(await ledger.claim(KEY, now, OPTS)).toBe('CLAIMED');
+    expect(await ledger.claim(KEY, now, OPTS, '{}')).toBe('CLAIMED');
     await ledger.markFailed(KEY, now);
     now = instant('2026-12-12T09:00:05.000Z');
-    expect(await ledger.claim(KEY, now, OPTS)).toBe('CLAIMED'); // attempt 2 (failed -> reclaim)
-    expect(await ledger.claim(KEY, instant('2026-12-12T09:00:10.000Z'), OPTS)).toBe('IN_PROGRESS');
+    expect(await ledger.claim(KEY, now, OPTS, '{}')).toBe('CLAIMED'); // attempt 2 (failed -> reclaim)
+    expect(await ledger.claim(KEY, instant('2026-12-12T09:00:10.000Z'), OPTS, '{}')).toBe(
+      'IN_PROGRESS',
+    );
     now = instant('2026-12-12T09:05:00.000Z'); // lease expired
-    expect(await ledger.claim(KEY, now, OPTS)).toBe('CLAIMED'); // attempt 3
-    expect(await ledger.claim(KEY, instant('2026-12-12T09:10:00.000Z'), OPTS)).toBe('EXHAUSTED');
+    expect(await ledger.claim(KEY, now, OPTS, '{}')).toBe('CLAIMED'); // attempt 3
+    expect(await ledger.claim(KEY, instant('2026-12-12T09:10:00.000Z'), OPTS, '{}')).toBe(
+      'EXHAUSTED',
+    );
   });
 
   it('keys are per commitment, transition and day', async () => {
     const ledger = new SqlNotificationLedger(createSqliteHarness().executor);
     const now = instant('2026-12-12T09:00:00.000Z');
-    await ledger.claim(KEY, now, OPTS);
-    expect(await ledger.claim({ ...KEY, onDate: dateOnly('2026-12-13') }, now, OPTS)).toBe(
+    await ledger.claim(KEY, now, OPTS, '{}');
+    expect(await ledger.claim({ ...KEY, onDate: dateOnly('2026-12-13') }, now, OPTS, '{}')).toBe(
       'CLAIMED',
     );
-    expect(await ledger.claim({ ...KEY, toStatus: 'BREACHED' }, now, OPTS)).toBe('CLAIMED');
+    expect(await ledger.claim({ ...KEY, toStatus: 'BREACHED' }, now, OPTS, '{}')).toBe('CLAIMED');
   });
 });
 

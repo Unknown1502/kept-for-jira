@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { recomputeCommitment } from '../../../src/application/recompute';
 import type { RecomputeResult } from '../../../src/application/recompute';
+import { repairNotifications } from '../../../src/application/notifications';
 import { dailySweep, enqueueAffectedByIssues } from '../../../src/application/sweep';
 import { facts, issue, unavailableIssue, version } from '../../helpers/builders';
 import type { FakeWorld } from '../../helpers/fakes';
@@ -119,7 +120,8 @@ describe('acceptance scenario: delivery slip -> At risk -> exactly one @mention'
     slip(world);
     world.clock.set('2026-12-12', '12:03:00');
     await run(world, commitment.id);
-    expect(world.sentNotifications).toHaveLength(1);
+    // ADR 0009: the worsening is announced once; going back to ON_TRACK is announced as a recovery.
+    expect(world.sentNotifications.map((n) => n.kind)).toEqual(['WORSENED', 'RECOVERED']);
   });
 
   it('an unchanged AT_RISK commitment is not re-notified on later recomputes or the next day', async () => {
@@ -158,43 +160,50 @@ describe('failure handling: never a false healthy state, never a lost or doubled
     expect(r.kind === 'EVALUATED' && r.outcome.reasonCodes[0]).toBe('UNKNOWN_PARTIAL_DATA');
   });
 
-  it('notification failure is retried: nothing committed, then one send on retry', async () => {
+  it('notification failure never blocks the commit; the repair then sends it exactly once (ADR 0009)', async () => {
     const { world, commitment } = await activeLinkedCommitment();
     await run(world, commitment.id);
     slip(world);
     world.clock.set('2026-12-12', '12:01:00');
     world.behaviour.notifierFails = true;
-    const failed = await recomputeCommitment(world.deps, req(commitment.id));
-    expect(failed.ok).toBe(false);
-    if (!failed.ok) expect(failed.error.code).toBe('DEPENDENCY_FAILED');
-    expect(world.commitments.get(commitment.id)?.riskStatus).toBe('ON_TRACK');
+    const result = await run(world, commitment.id);
+    expect(result.kind === 'EVALUATED' && result.notification).toBe('FAILED');
+    // the transition and its audit are committed even though the comment could not be posted
+    expect(world.commitments.get(commitment.id)?.riskStatus).toBe('AT_RISK');
+    expect(world.audit.filter((a) => a.type === 'RISK_STATUS_CHANGED')).toHaveLength(2);
+    expect(world.sentNotifications).toHaveLength(0);
 
     world.behaviour.notifierFails = false;
-    world.clock.set('2026-12-12', '12:10:00');
-    slip(world);
-    const retried = await run(world, commitment.id);
-    expect(retried.kind === 'EVALUATED' && retried.notification).toBe('SENT');
+    world.clock.set('2026-12-12', '12:10:00'); // lease expired
+    expect(await repairNotifications(world.deps)).toEqual({
+      delivered: 1,
+      stillFailing: 0,
+      abandoned: 0,
+    });
     expect(world.sentNotifications).toHaveLength(1);
-    expect(world.commitments.get(commitment.id)?.riskStatus).toBe('AT_RISK');
+    // repeating the repair, or the recompute, sends nothing more
+    await repairNotifications(world.deps);
+    slip(world);
+    world.clock.set('2026-12-12', '12:20:00');
+    await run(world, commitment.id);
+    expect(world.sentNotifications).toHaveLength(1);
   });
 
-  it('a permanently failing notifier gives up after the attempt limit and still commits the status', async () => {
+  it('a permanently failing notifier stops after the attempt limit, keeps the status, and is audited once', async () => {
     const { world, commitment } = await activeLinkedCommitment();
     await run(world, commitment.id);
     world.behaviour.notifierFails = true;
-    let last: RecomputeResult | null = null;
-    for (let i = 0; i < 8; i += 1) {
-      world.clock.set('2026-12-12', `12:${String(10 + i).padStart(2, '0')}:00`);
-      slip(world);
-      const r = await recomputeCommitment(world.deps, req(commitment.id));
-      if (r.ok) {
-        last = r.value;
-        break;
-      }
+    slip(world);
+    world.clock.set('2026-12-12', '12:01:00');
+    await run(world, commitment.id);
+    for (let i = 0; i < 10; i += 1) {
+      world.clock.set('2026-12-12', `${String(13 + i)}:00:00`); // spaced beyond the 5-minute lease
+      await repairNotifications(world.deps);
     }
-    expect(last?.kind === 'EVALUATED' && last.notification).toBe('EXHAUSTED');
+    const row = [...world.notifications.values()][0];
+    expect(row?.attempts).toBe(5); // claim limit, then no more attempts
     expect(world.commitments.get(commitment.id)?.riskStatus).toBe('AT_RISK');
-    expect(world.audit.some((a) => a.type === 'NOTIFICATION_FAILED')).toBe(true);
+    expect(world.audit.filter((a) => a.type === 'NOTIFICATION_FAILED')).toHaveLength(1);
   });
 
   it('with no notification channel connected the status is still committed, and the gap is audited (never "sent")', async () => {
@@ -368,7 +377,7 @@ describe('daily sweep and event fan-out', () => {
 
   it('one failing commitment does not stop the sweep', async () => {
     const { world } = await activeLinkedCommitment();
-    world.behaviour.notifierFails = true;
+    world.behaviour.evaluationAppendFails = true;
     slip(world);
     const summary = await dailySweep(world.deps, 'sweep-4');
     expect(summary.failures).toBe(1);

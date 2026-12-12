@@ -27,6 +27,15 @@ import {
 import { EVALUATION_STATUSES } from './commitment-repository';
 import { instantToSql, RowReader } from './row-reader';
 import type { SqlExecutor, SqlRow } from './sql-executor';
+import type {
+  ClaimOptions,
+  EventInbox,
+  InboxRecord,
+  InboxState,
+  NewInboxEvent,
+  PropertySyncQueue,
+  RecoverableNotification,
+} from '../../application/ports';
 
 const LINK_ROLES: readonly LinkRole[] = ['PRIMARY', 'SUPPORTING'];
 const ACCEPTANCE_STATES: readonly AcceptanceState[] = [
@@ -304,15 +313,16 @@ export class SqlNotificationLedger implements NotificationLedger {
   async claim(
     key: NotificationKey,
     now: IsoInstant,
-    options: { readonly leaseSeconds: number; readonly maxAttempts: number },
+    options: ClaimOptions,
+    payload: string,
   ): Promise<ClaimResult> {
     const at = instantToSql(now);
     const inserted = await this.db.execute(
       `INSERT IGNORE INTO notification_dedupe
          (commitment_id, from_status, to_status, on_date, delivery_state, attempts, comment_id,
-          created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'PENDING', 1, NULL, ?, ?)`,
-      [...keyParams(key), at, at],
+          created_at, updated_at, payload)
+       VALUES (?, ?, ?, ?, 'PENDING', 1, NULL, ?, ?, ?)`,
+      [...keyParams(key), at, at, payload],
     );
     if (inserted.affectedRows > 0) return 'CLAIMED';
 
@@ -353,6 +363,222 @@ export class SqlNotificationLedger implements NotificationLedger {
       `UPDATE notification_dedupe SET delivery_state = 'FAILED', updated_at = ?
        WHERE ${KEY_WHERE} AND delivery_state = 'PENDING'`,
       [instantToSql(now), ...keyParams(key)],
+    );
+  }
+
+  async markAbandoned(key: NotificationKey, now: IsoInstant): Promise<void> {
+    // Attempts jump past any limit so neither a claim nor the repair ever picks it up again.
+    await this.db.execute(
+      `UPDATE notification_dedupe SET delivery_state = 'FAILED', attempts = ?, updated_at = ?
+       WHERE ${KEY_WHERE} AND delivery_state <> 'SENT'`,
+      [ABANDONED_ATTEMPTS, instantToSql(now), ...keyParams(key)],
+    );
+  }
+
+  async listRecoverable(
+    now: IsoInstant,
+    options: ClaimOptions,
+    limit: number,
+  ): Promise<readonly RecoverableNotification[]> {
+    const expired = instantToSql(
+      new Date(Date.parse(now) - options.leaseSeconds * 1000).toISOString() as IsoInstant,
+    );
+    const rows = await this.db.query(
+      `SELECT commitment_id, from_status, to_status, on_date, payload FROM notification_dedupe
+       WHERE delivery_state <> 'SENT' AND payload IS NOT NULL AND attempts < ? AND updated_at <= ?
+       ORDER BY updated_at ASC LIMIT ${String(Math.min(Math.max(Math.trunc(limit), 1), 200))}`,
+      [options.maxAttempts, expired],
+    );
+    return rows.map((row) => {
+      const r = new RowReader('notification_dedupe', row);
+      return {
+        key: {
+          commitmentId: r.uuid('commitment_id'),
+          fromStatus: r.oneOf('from_status', EVALUATION_STATUSES),
+          toStatus: r.oneOf('to_status', EVALUATION_STATUSES),
+          onDate: r.date('on_date'),
+        },
+        payload: r.string('payload'),
+      };
+    });
+  }
+}
+
+const ABANDONED_ATTEMPTS = 1_000;
+
+// ---------------------------------------------------------------------------------------------
+// Event inbox and property-sync queue (ADR 0009)
+// ---------------------------------------------------------------------------------------------
+
+const INBOX_STATES = [
+  'PENDING',
+  'QUEUED',
+  'PROCESSING',
+  'COMPLETED',
+  'RETRY_PENDING',
+  'FAILED_PERMANENT',
+] as const satisfies readonly InboxState[];
+
+function rowToInbox(row: SqlRow): InboxRecord {
+  const r = new RowReader('event_inbox', row);
+  return {
+    fingerprint: r.string('fingerprint', 64),
+    eventType: r.string('event_type', 48),
+    state: r.oneOf('state', INBOX_STATES),
+    attempts: r.int('attempts'),
+    lastError: r.stringOrNull('last_error', 64),
+    eventAt: r.instantOrNull('event_at'),
+    receivedAt: r.instant('received_at'),
+    queuedAt: r.instantOrNull('queued_at'),
+    startedAt: r.instantOrNull('started_at'),
+    updatedAt: r.instant('updated_at'),
+    payload: r.string('payload'),
+  };
+}
+
+const INBOX_COLUMNS = `fingerprint, event_type, state, attempts, last_error, event_at, received_at,
+  queued_at, started_at, updated_at, payload`;
+
+export class SqlEventInbox implements EventInbox {
+  constructor(private readonly db: SqlExecutor) {}
+
+  async register(event: NewInboxEvent): Promise<'NEW' | 'EXISTS'> {
+    const at = instantToSql(event.receivedAt);
+    const result = await this.db.execute(
+      `INSERT IGNORE INTO event_inbox
+         (fingerprint, event_type, state, attempts, event_at, received_at, updated_at, payload)
+       VALUES (?, ?, 'PENDING', 0, ?, ?, ?, ?)`,
+      [
+        event.fingerprint,
+        event.eventType,
+        event.eventAt === null ? null : instantToSql(event.eventAt),
+        at,
+        at,
+        event.payload,
+      ],
+    );
+    return result.affectedRows > 0 ? 'NEW' : 'EXISTS';
+  }
+
+  async get(fingerprint: string): Promise<InboxRecord | null> {
+    const rows = await this.db.query(
+      `SELECT ${INBOX_COLUMNS} FROM event_inbox WHERE fingerprint = ?`,
+      [fingerprint],
+    );
+    return rows[0] === undefined ? null : rowToInbox(rows[0]);
+  }
+
+  async markQueued(fingerprint: string, at: IsoInstant): Promise<void> {
+    // Never moves a row that a worker already picked up or finished backwards.
+    await this.db.execute(
+      `UPDATE event_inbox SET state = 'QUEUED', queued_at = ?, updated_at = ?
+       WHERE fingerprint = ? AND state IN ('PENDING', 'RETRY_PENDING')`,
+      [instantToSql(at), instantToSql(at), fingerprint],
+    );
+  }
+
+  async claimProcessing(
+    fingerprint: string,
+    at: IsoInstant,
+    leaseSeconds: number,
+  ): Promise<boolean> {
+    const expired = instantToSql(
+      new Date(Date.parse(at) - leaseSeconds * 1000).toISOString() as IsoInstant,
+    );
+    const result = await this.db.execute(
+      `UPDATE event_inbox SET state = 'PROCESSING', attempts = attempts + 1, started_at = ?, updated_at = ?
+       WHERE fingerprint = ? AND (
+         state IN ('PENDING', 'QUEUED', 'RETRY_PENDING') OR (state = 'PROCESSING' AND updated_at <= ?))`,
+      [instantToSql(at), instantToSql(at), fingerprint, expired],
+    );
+    return result.affectedRows > 0;
+  }
+
+  async markCompleted(fingerprint: string, at: IsoInstant, timings: string): Promise<void> {
+    await this.db.execute(
+      `UPDATE event_inbox SET state = 'COMPLETED', completed_at = ?, updated_at = ?, last_error = NULL, timings = ?
+       WHERE fingerprint = ?`,
+      [instantToSql(at), instantToSql(at), timings, fingerprint],
+    );
+  }
+
+  async markRetry(fingerprint: string, at: IsoInstant, errorCode: string): Promise<void> {
+    await this.db.execute(
+      `UPDATE event_inbox SET state = 'RETRY_PENDING', last_error = ?, updated_at = ?
+       WHERE fingerprint = ? AND state <> 'COMPLETED'`,
+      [errorCode.slice(0, 64), instantToSql(at), fingerprint],
+    );
+  }
+
+  async markFailed(fingerprint: string, at: IsoInstant, errorCode: string): Promise<void> {
+    await this.db.execute(
+      `UPDATE event_inbox SET state = 'FAILED_PERMANENT', last_error = ?, updated_at = ?
+       WHERE fingerprint = ? AND state <> 'COMPLETED'`,
+      [errorCode.slice(0, 64), instantToSql(at), fingerprint],
+    );
+  }
+
+  async listStalled(
+    now: IsoInstant,
+    olderThanSeconds: number,
+    limit: number,
+  ): Promise<readonly InboxRecord[]> {
+    const cutoff = instantToSql(
+      new Date(Date.parse(now) - olderThanSeconds * 1000).toISOString() as IsoInstant,
+    );
+    const rows = await this.db.query(
+      `SELECT ${INBOX_COLUMNS} FROM event_inbox
+       WHERE state IN ('PENDING', 'QUEUED', 'RETRY_PENDING', 'PROCESSING') AND updated_at <= ?
+       ORDER BY updated_at ASC LIMIT ${String(Math.min(Math.max(Math.trunc(limit), 1), 500))}`,
+      [cutoff],
+    );
+    return rows.map(rowToInbox);
+  }
+
+  async purge(before: IsoInstant, limit: number): Promise<number> {
+    const result = await this.db.execute(
+      `DELETE FROM event_inbox WHERE state IN ('COMPLETED', 'FAILED_PERMANENT') AND updated_at <= ?
+       LIMIT ${String(Math.min(Math.max(Math.trunc(limit), 1), 1000))}`,
+      [instantToSql(before)],
+    );
+    return result.affectedRows;
+  }
+}
+
+export class SqlPropertySyncQueue implements PropertySyncQueue {
+  constructor(private readonly db: SqlExecutor) {}
+
+  async markDirty(issueId: string, at: IsoInstant): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO issue_property_sync (issue_id, dirty_at, attempts) VALUES (?, ?, 0)
+       ON DUPLICATE KEY UPDATE dirty_at = VALUES(dirty_at)`,
+      [issueId, instantToSql(at)],
+    );
+  }
+
+  async listDirty(limit: number): Promise<readonly { issueId: string; dirtyAt: IsoInstant }[]> {
+    const rows = await this.db.query(
+      `SELECT issue_id, dirty_at FROM issue_property_sync ORDER BY dirty_at ASC
+       LIMIT ${String(Math.min(Math.max(Math.trunc(limit), 1), 500))}`,
+      [],
+    );
+    return rows.map((row) => {
+      const r = new RowReader('issue_property_sync', row);
+      return { issueId: r.string('issue_id', 32), dirtyAt: r.instant('dirty_at') };
+    });
+  }
+
+  async clear(issueId: string, dirtyAt: IsoInstant): Promise<void> {
+    await this.db.execute('DELETE FROM issue_property_sync WHERE issue_id = ? AND dirty_at = ?', [
+      issueId,
+      instantToSql(dirtyAt),
+    ]);
+  }
+
+  async recordFailure(issueId: string, errorCode: string): Promise<void> {
+    await this.db.execute(
+      'UPDATE issue_property_sync SET attempts = attempts + 1, last_error = ? WHERE issue_id = ?',
+      [errorCode.slice(0, 64), issueId],
     );
   }
 }

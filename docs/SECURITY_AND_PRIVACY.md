@@ -81,3 +81,17 @@ runtime dependencies are exactly the Forge packages the platform requires (`@for
   read as the app, so a viewer sees the derived status of promises on issues they cannot open.
 - `simulate-slip` cannot write: Proxy-guarded ports, world-snapshot equality and a static source check all
   fail the build if a write path appears. Errors and logs carry no issue data or ARR.
+
+## Event pipeline (Stage 4)
+
+- Trigger payloads are untrusted: validated and reduced to ids and field names; the event name comes from
+  the manifest wiring. The inbox, queue messages and logs hold no ARR, titles, descriptions or users.
+- Queue messages are identifier-only and re-validated by the consumer (`v:1`, hex fingerprint, UUID).
+- **Comments are visible to everyone who can see the Jira issue**, not only Kept users. They contain the
+  customer name, short reference (`K-…`), commitment title, status change, dates, the engine's explanation
+  and next action, and the marker line. They never contain ARR. Review before enabling for sensitive
+  customers; a configurable "no customer names in comments" switch is not built.
+- Owner mentions use the stored account id only after it matches the Atlassian id pattern; anything else is
+  abandoned (`INVALID_OWNER`) and audited.
+- Loop safety: Kept writes only the `kept-commitments` property and comments, none of which are relevant
+  fields; self-generated events with no relevant change are dropped.

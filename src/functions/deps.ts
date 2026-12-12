@@ -1,6 +1,9 @@
 import { createJiraAuthorizer } from '../infrastructure/jira/jira-authorizer';
 import { createForgeJiraGateway } from '../infrastructure/jira/forge-jira-gateway';
 import { createForgeJiraIdentity } from '../infrastructure/jira/forge-jira-identity';
+import { createJiraEventResolver } from '../infrastructure/jira/jira-event-resolver';
+import { createJiraOwnerNotifier } from '../infrastructure/jira/jira-notifier';
+import { createForgeRecomputeQueue } from '../infrastructure/forge-queue';
 import { createJiraDeliveryFacts } from '../infrastructure/jira/jira-delivery-facts';
 import { realSleep } from '../infrastructure/jira/jira-gateway';
 import {
@@ -12,18 +15,15 @@ import {
   SqlAcceptanceRepository,
   SqlAuditRepository,
   SqlEvaluationRepository,
+  SqlEventInbox,
+  SqlPropertySyncQueue,
   SqlLinkRepository,
   SqlNotificationLedger,
   SqlSettingsRepository,
 } from '../infrastructure/forge-sql/ledger-repositories';
 import { createForgeSqlExecutor } from '../infrastructure/forge-sql/sql-executor';
 import type { SqlExecutor } from '../infrastructure/forge-sql/sql-executor';
-import {
-  notConnectedAcceptanceGateway,
-  notConnectedIssues,
-  notConnectedNotifier,
-  notConnectedQueue,
-} from '../infrastructure/not-connected';
+import { notConnectedAcceptanceGateway, notConnectedIssues } from '../infrastructure/not-connected';
 import { DEFAULT_TIME_ZONE, TIME_ZONE_KEY } from '../application/settings-service';
 import type { Deps, LogFields, Logger } from '../application/ports';
 import { isValidTimeZone, parseInstant, toDateOnlyInZone } from '../domain/shared/dates';
@@ -124,9 +124,12 @@ export async function createDeps(options: DepsOptions): Promise<Deps> {
     issueSearch: directory ?? {
       search: () => Promise.resolve({ ok: false, reason: 'FETCH_FAILED' }),
     },
-    notifier: notConnectedNotifier,
+    notifier: createJiraOwnerNotifier({ gateway, sleep: realSleep, logger }),
     issueProperties: createJiraPropertyWriter({ gateway, sleep: realSleep }),
     acceptanceGateway: notConnectedAcceptanceGateway,
-    queue: notConnectedQueue,
+    queue: createForgeRecomputeQueue(),
+    inbox: new SqlEventInbox(executor),
+    propertySync: new SqlPropertySyncQueue(executor),
+    eventResolver: createJiraEventResolver({ gateway, sleep: realSleep, logger }),
   };
 }

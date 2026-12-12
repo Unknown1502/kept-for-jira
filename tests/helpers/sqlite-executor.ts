@@ -17,15 +17,27 @@ import { classifySqlError } from '../../src/infrastructure/forge-sql/sql-errors'
 
 const BIGINT_COLUMNS = new Set(['arr_cents', 'total']);
 
+/** The unique key each upserted table conflicts on (TiDB infers it from the primary key). */
+const UPSERT_KEY: Readonly<Record<string, string>> = {
+  settings: 'setting_key',
+  issue_property_sync: 'issue_id',
+};
+
 export function toSqliteDialect(statement: string): string {
-  return statement
-    .replace(/INSERT IGNORE INTO/g, 'INSERT OR IGNORE INTO')
-    .replace(/LEFT\(([^,()]+),\s*(\d+)\)/g, 'substr($1, 1, $2)')
-    .replace(
-      /ON DUPLICATE KEY UPDATE([\s\S]*)$/,
-      (_m, assignments: string) =>
-        `ON CONFLICT(setting_key) DO UPDATE SET${assignments.replace(/VALUES\((\w+)\)/g, 'excluded.$1')}`,
-    );
+  const table = /^\s*INSERT (?:IGNORE )?INTO (\w+)/.exec(statement)?.[1] ?? '';
+  return (
+    statement
+      .replace(/INSERT IGNORE INTO/g, 'INSERT OR IGNORE INTO')
+      .replace(/LEFT\(([^,()]+),\s*(\d+)\)/g, 'substr($1, 1, $2)')
+      // MySQL allows `DELETE ... LIMIT n`; SQLite builds usually do not. Test data is tiny, so the
+      // limit is dropped (a dialect gap, not a behaviour the tests rely on).
+      .replace(/^(\s*DELETE FROM[\s\S]*?)\s+LIMIT\s+\d+\s*$/, '$1')
+      .replace(
+        /ON DUPLICATE KEY UPDATE([\s\S]*)$/,
+        (_m, assignments: string) =>
+          `ON CONFLICT(${UPSERT_KEY[table] ?? 'setting_key'}) DO UPDATE SET${assignments.replace(/VALUES\((\w+)\)/g, 'excluded.$1')}`,
+      )
+  );
 }
 
 /** Turns a MySQL `CREATE TABLE` (inline INDEX clauses) into SQLite DDL plus separate indexes. */

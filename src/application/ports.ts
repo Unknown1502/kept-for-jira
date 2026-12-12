@@ -157,15 +157,38 @@ export interface NotificationKey {
 /** CLAIMED: this worker must send. ALREADY_SENT / IN_PROGRESS: another delivery owns it. */
 export type ClaimResult = 'CLAIMED' | 'ALREADY_SENT' | 'IN_PROGRESS' | 'EXHAUSTED';
 
+export interface ClaimOptions {
+  readonly leaseSeconds: number;
+  readonly maxAttempts: number;
+}
+
+export interface RecoverableNotification {
+  readonly key: NotificationKey;
+  /** The serialised `OwnerNotification` stored when the transition was claimed. */
+  readonly payload: string;
+}
+
 export interface NotificationLedger {
-  /** Atomically inserts a PENDING row, or reclaims a FAILED / expired-lease one. */
+  /**
+   * Atomically inserts a PENDING row (keeping `payload` with it), or reclaims a FAILED /
+   * expired-lease one. The stored payload is what a repair delivers, so it is written once.
+   */
   claim(
     key: NotificationKey,
     now: IsoInstant,
-    options: { readonly leaseSeconds: number; readonly maxAttempts: number },
+    options: ClaimOptions,
+    payload: string,
   ): Promise<ClaimResult>;
   markSent(key: NotificationKey, commentId: string | null, now: IsoInstant): Promise<void>;
   markFailed(key: NotificationKey, now: IsoInstant): Promise<void>;
+  /** Stops all retries for a notification that can never succeed (e.g. an invalid owner). */
+  markAbandoned(key: NotificationKey, now: IsoInstant): Promise<void>;
+  /** Unsent notifications whose lease expired and that still have attempts left. */
+  listRecoverable(
+    now: IsoInstant,
+    options: ClaimOptions,
+    limit: number,
+  ): Promise<readonly RecoverableNotification[]>;
 }
 
 export type AcceptanceState =
@@ -251,6 +274,12 @@ export interface IssueSearch {
 }
 
 export interface OwnerNotification {
+  /** Deterministic idempotency key of this transition; also the marker found by reconciliation. */
+  readonly notificationKey: string;
+  readonly kind: 'WORSENED' | 'UNVERIFIED' | 'RECOVERED';
+  readonly customerName: string;
+  /** Short handle (K-XXXXXXXX), never an ARR value. */
+  readonly reference: string;
   readonly commitmentId: string;
   readonly ownerAccountId: string;
   /** Issue to comment on; null when the commitment has no linked work (e.g. UNPLANNED). */
@@ -266,8 +295,11 @@ export interface OwnerNotification {
 
 export type NotifyResult =
   | { readonly delivered: true; readonly commentId: string | null }
-  /** No delivery channel is wired in this build; nothing was sent. Never reported as success. */
-  | { readonly delivered: false; readonly reason: 'NOT_CONNECTED' };
+  /** Nothing was sent; never reported as success. NOT_CONNECTED/NO_TARGET are retried or audited, INVALID_OWNER never retried. */
+  | {
+      readonly delivered: false;
+      readonly reason: 'NOT_CONNECTED' | 'INVALID_OWNER' | 'NO_TARGET';
+    };
 
 export interface OwnerNotifier {
   /** Posts an in-Jira comment that @mentions the owner. Must not include ARR. */
@@ -307,7 +339,86 @@ export interface AcceptanceGateway {
 }
 
 export interface RecomputeQueue {
+  /** Best-effort recompute of one commitment (after a ledger change). Throws on failure. */
   enqueue(commitmentId: string, reason: string): Promise<void>;
+  /** Hands an inbox event to the worker. Throws on any failure: callers must never swallow it. */
+  enqueueEvent(fingerprint: string): Promise<void>;
+}
+
+export type InboxState =
+  'PENDING' | 'QUEUED' | 'PROCESSING' | 'COMPLETED' | 'RETRY_PENDING' | 'FAILED_PERMANENT';
+
+export interface InboxRecord {
+  readonly fingerprint: string;
+  readonly eventType: string;
+  readonly state: InboxState;
+  readonly attempts: number;
+  readonly lastError: string | null;
+  readonly eventAt: IsoInstant | null;
+  readonly receivedAt: IsoInstant;
+  readonly queuedAt: IsoInstant | null;
+  readonly startedAt: IsoInstant | null;
+  readonly updatedAt: IsoInstant;
+  /** Normalised event JSON (identifiers and changed-field names only). */
+  readonly payload: string;
+}
+
+export interface NewInboxEvent {
+  readonly fingerprint: string;
+  readonly eventType: string;
+  readonly eventAt: IsoInstant | null;
+  readonly receivedAt: IsoInstant;
+  readonly payload: string;
+}
+
+/** Durable record of every relevant Jira event, so no accepted event is lost between steps. */
+export interface EventInbox {
+  /** INSERT IGNORE on the fingerprint: `NEW` for the first delivery, `EXISTS` for any repeat. */
+  register(event: NewInboxEvent): Promise<'NEW' | 'EXISTS'>;
+  get(fingerprint: string): Promise<InboxRecord | null>;
+  markQueued(fingerprint: string, at: IsoInstant): Promise<void>;
+  /** Compare-and-set into PROCESSING (counting the attempt); false if another worker holds it. */
+  claimProcessing(fingerprint: string, at: IsoInstant, leaseSeconds: number): Promise<boolean>;
+  markCompleted(fingerprint: string, at: IsoInstant, timings: string): Promise<void>;
+  markRetry(fingerprint: string, at: IsoInstant, errorCode: string): Promise<void>;
+  markFailed(fingerprint: string, at: IsoInstant, errorCode: string): Promise<void>;
+  /** PENDING/QUEUED/RETRY_PENDING/PROCESSING rows untouched for `olderThanSeconds`. */
+  listStalled(
+    now: IsoInstant,
+    olderThanSeconds: number,
+    limit: number,
+  ): Promise<readonly InboxRecord[]>;
+  /** Deletes COMPLETED/FAILED rows older than the retention window; returns how many. */
+  purge(before: IsoInstant, limit: number): Promise<number>;
+}
+
+/** Issues whose derived property may be out of date (ADR 0009). */
+export interface PropertySyncQueue {
+  markDirty(issueId: string, at: IsoInstant): Promise<void>;
+  listDirty(limit: number): Promise<readonly { issueId: string; dirtyAt: IsoInstant }[]>;
+  /** Clears only if the row still carries `dirtyAt`: a newer dirtying keeps it. */
+  clear(issueId: string, dirtyAt: IsoInstant): Promise<void>;
+  recordFailure(issueId: string, errorCode: string): Promise<void>;
+}
+
+/** Jira lookups the event worker needs beyond delivery facts. Read-only, as the app. */
+export interface EventResolver {
+  /** The parent (epic) id of an issue; `null` when it has none. */
+  parentOf(issueId: string): Promise<
+    | { readonly ok: true; readonly parentId: string | null }
+    | {
+        readonly ok: false;
+        readonly reason: 'NOT_FOUND' | 'PERMISSION_DENIED' | 'RATE_LIMITED' | 'FETCH_FAILED';
+      }
+  >;
+  /** Issue ids (and their parents' ids) that carry the given fix version. */
+  issuesWithVersion(versionId: string): Promise<
+    | { readonly ok: true; readonly issueIds: readonly string[]; readonly truncated: boolean }
+    | {
+        readonly ok: false;
+        readonly reason: 'NOT_FOUND' | 'PERMISSION_DENIED' | 'RATE_LIMITED' | 'FETCH_FAILED';
+      }
+  >;
 }
 
 export interface Deps {
@@ -329,6 +440,9 @@ export interface Deps {
   readonly issueProperties: IssuePropertyWriter;
   readonly acceptanceGateway: AcceptanceGateway;
   readonly queue: RecomputeQueue;
+  readonly inbox: EventInbox;
+  readonly propertySync: PropertySyncQueue;
+  readonly eventResolver: EventResolver;
 }
 
 /** Identity comes from the Forge invocation context, never from a request payload. */

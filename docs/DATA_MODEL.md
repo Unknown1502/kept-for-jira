@@ -58,3 +58,14 @@ Transactions are **not available** (verified in the docs) - hence the outbox.
 ## Reserved settings key
 
 `settings.setting_key = '_pending_audit'` is the settings outbox slot ([ADR 0007](adr/0007-redo-log-for-link-and-settings-audits.md)). It is never a user setting, is cleared after settle, and is not returned by any settings read.
+
+## Stage 4 additions (migrations v009-v011, append-only)
+
+| Migration | Change                                                                                                                                                           |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| v009      | `notification_dedupe.payload TEXT NULL`: the unsent notification (outbox); never ARR                                                                             |
+| v010      | `event_inbox`: fingerprint PK, event_type, state, attempts, last_error, event_at, received/queued/started/completed/updated, timings, payload (normalised event) |
+| v011      | `issue_property_sync`: issue_id PK, dirty_at, attempts, last_error                                                                                               |
+
+A test pins the SHA-256 of v001-v008 so a shipped migration cannot be edited. `event_inbox` rows are
+purged 14 days after completion. Notification key unchanged: (commitment, from, to, site day).

@@ -120,7 +120,9 @@ describe('manifest.yml contract', () => {
       'utf8',
     );
     const writes = [...gateway.matchAll(/method: '(PUT|POST|DELETE|PATCH)'/g)].map((m) => m[1]);
-    expect(writes.sort()).toEqual(['DELETE', 'POST', 'PUT']); // POST = read-only search/jql
+    // POST x2 = read-only search/jql and the owner-notification comment; PUT/DELETE = the property
+    expect(writes.sort()).toEqual(['DELETE', 'POST', 'POST', 'PUT']);
+    expect(gateway).toContain('/comment');
     expect(gateway).toContain('/rest/api/3/search/jql');
   });
 
@@ -193,6 +195,54 @@ describe('manifest.yml contract', () => {
     }
     const resolver = readFileSync(resolve(root, 'src/functions/resolver.ts'), 'utf8');
     expect(resolver).toContain('API_FUNCTIONS');
+  });
+
+  it('subscribes to exactly the Jira events Kept consumes, one trigger and one handler each', () => {
+    const triggers = manifest.modules.trigger.filter((t) =>
+      t.events.some((e) => e.startsWith('avi:jira:')),
+    );
+    const events = triggers.flatMap((t) => t.events).sort();
+    expect(events).toEqual([
+      'avi:jira:deleted:issue',
+      'avi:jira:deleted:version',
+      'avi:jira:merged:version',
+      'avi:jira:released:version',
+      'avi:jira:unreleased:version',
+      'avi:jira:updated:issue',
+      'avi:jira:updated:version',
+    ]);
+    for (const t of triggers) expect(t.events).toHaveLength(1);
+    const handlers = new Map(manifest.modules.function.map((f) => [f.key, f.handler]));
+    const source = readFileSync(resolve(root, 'src/functions/triggers/jira-events.ts'), 'utf8');
+    for (const t of triggers) {
+      const handler = handlers.get(t.function) ?? '';
+      expect(handler, t.key).toMatch(/^functions\/triggers\/jira-events\.\w+$/);
+      expect(source).toContain(`export const ${handler.split('.').pop() ?? ''} =`);
+    }
+    // not subscribed on purpose (documented): created issues, issue links, version moves/archives
+    expect(events.join()).not.toMatch(/created|issuelink|moved|archived/);
+  });
+
+  it('the recompute consumer matches the queue the producer pushes to (@forge/events 3.x `function` form)', () => {
+    const consumer = manifest.modules.consumer.find((c) => c.key === 'recompute-consumer');
+    expect(consumer?.queue).toBe('recompute-queue');
+    expect(readFileSync(resolve(root, 'src/infrastructure/forge-queue.ts'), 'utf8')).toContain(
+      "RECOMPUTE_QUEUE = 'recompute-queue'",
+    );
+    const fn = manifest.modules.function.find(
+      (f) => f.key === (consumer as { function?: string } | undefined)?.function,
+    );
+    expect(fn?.handler).toBe('functions/consumers/recompute-consumer.handler');
+    expect(fn?.timeoutSeconds).toBeLessThanOrEqual(900);
+    expect(consumer).not.toHaveProperty('resolver'); // the pre-v2 form is not used
+    const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as {
+      dependencies: Record<string, string>;
+    };
+    expect(pkg.dependencies['@forge/events']).toMatch(/^3\./);
+  });
+
+  it('there is still exactly one scheduled trigger (the daily sweep carries every repair)', () => {
+    expect(manifest.modules.scheduledTrigger).toHaveLength(1);
   });
 
   it('the daily trigger runs the sweep (which also repairs the audit outbox)', () => {

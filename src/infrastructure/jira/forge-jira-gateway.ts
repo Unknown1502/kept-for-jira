@@ -69,6 +69,24 @@ export function createForgeJiraGateway(): JiraGateway {
         ),
       );
     },
+    async addComment(issueIdOrKey, body) {
+      return toResponse(
+        await asApp().requestJira(route`/rest/api/3/issue/${issueIdOrKey}/comment`, {
+          method: 'POST',
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ body }),
+        }),
+      );
+    },
+    async listComments(issueIdOrKey, startAt, maxResults) {
+      const query = new URLSearchParams({
+        startAt: String(Math.max(0, Math.trunc(startAt))),
+        maxResults: String(Math.min(Math.max(Math.trunc(maxResults), 1), 100)),
+      });
+      return toResponse(
+        await asApp().requestJira(route`/rest/api/3/issue/${issueIdOrKey}/comment?${query}`),
+      );
+    },
     async deleteIssueProperty(issueIdOrKey, propertyKey) {
       return toResponse(
         await asApp().requestJira(

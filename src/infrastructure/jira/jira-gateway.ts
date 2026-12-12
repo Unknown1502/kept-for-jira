@@ -38,6 +38,10 @@ export interface JiraGateway {
     value: unknown,
   ): Promise<JiraResponse>;
   deleteIssueProperty(issueIdOrKey: string, propertyKey: string): Promise<JiraResponse>;
+  /** Posts an owner notification as the app. `body` is an Atlassian Document Format document. */
+  addComment(issueIdOrKey: string, body: unknown): Promise<JiraResponse>;
+  /** Oldest-first page of comments (`GET .../comment`, `startAt`/`maxResults`), used to reconcile. */
+  listComments(issueIdOrKey: string, startAt: number, maxResults: number): Promise<JiraResponse>;
 }
 
 export type FailureKind = 'NOT_FOUND' | 'PERMISSION_DENIED' | 'RATE_LIMITED' | 'FETCH_FAILED';

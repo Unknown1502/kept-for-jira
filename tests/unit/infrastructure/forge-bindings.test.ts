@@ -155,6 +155,10 @@ describe('not-connected adapters never pretend', () => {
     });
     expect(
       await notConnectedNotifier.notifyOwner({
+        notificationKey: 'kept-x',
+        kind: 'WORSENED',
+        customerName: 'c',
+        reference: 'K-1',
         commitmentId: 'c',
         ownerAccountId: 'o',
         issueKey: null,

@@ -58,4 +58,5 @@ export const notConnectedAcceptanceGateway: AcceptanceGateway = {
 
 export const notConnectedQueue: RecomputeQueue = {
   enqueue: () => Promise.reject(new NotConnectedError('Recompute queue')),
+  enqueueEvent: () => Promise.reject(new NotConnectedError('Recompute queue')),
 };

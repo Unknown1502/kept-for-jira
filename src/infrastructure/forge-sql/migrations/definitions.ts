@@ -151,4 +151,42 @@ export const MIGRATIONS: readonly MigrationDefinition[] = [
     name: 'v008_add_commitment_pending_audit',
     statement: 'ALTER TABLE commitment ADD COLUMN IF NOT EXISTS pending_audit TEXT NULL',
   },
+  {
+    // Notification outbox (ADR 0009): the owner notification is stored with its claim so a crash
+    // between "transition committed" and "comment posted" is repaired from the row, not recomputed.
+    name: 'v009_add_notification_payload',
+    statement: 'ALTER TABLE notification_dedupe ADD COLUMN IF NOT EXISTS payload TEXT NULL',
+  },
+  {
+    // Durable inbox of Jira events (ADR 0009). Only identifiers and changed-field names are stored.
+    name: 'v010_create_event_inbox',
+    statement: `CREATE TABLE IF NOT EXISTS event_inbox (
+  fingerprint CHAR(64) NOT NULL,
+  event_type VARCHAR(48) NOT NULL,
+  state VARCHAR(20) NOT NULL,
+  attempts INT NOT NULL DEFAULT 0,
+  last_error VARCHAR(64) NULL,
+  event_at DATETIME(3) NULL,
+  received_at DATETIME(3) NOT NULL,
+  queued_at DATETIME(3) NULL,
+  started_at DATETIME(3) NULL,
+  completed_at DATETIME(3) NULL,
+  updated_at DATETIME(3) NOT NULL,
+  timings TEXT NULL,
+  payload TEXT NOT NULL,
+  PRIMARY KEY (fingerprint),
+  INDEX idx_inbox_state (state, updated_at)
+)`,
+  },
+  {
+    // Issues whose derived `kept-commitments` property may be stale (ADR 0009).
+    name: 'v011_create_issue_property_sync',
+    statement: `CREATE TABLE IF NOT EXISTS issue_property_sync (
+  issue_id VARCHAR(32) NOT NULL,
+  dirty_at DATETIME(3) NOT NULL,
+  attempts INT NOT NULL DEFAULT 0,
+  last_error VARCHAR(64) NULL,
+  PRIMARY KEY (issue_id)
+)`,
+  },
 ];

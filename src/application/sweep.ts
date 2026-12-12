@@ -1,3 +1,6 @@
+import { repairInbox } from './event-pipeline';
+import { repairIssueProperties } from './issue-property-sync';
+import { repairNotifications } from './notifications';
 import { recomputeCommitment } from './recompute';
 import { settlePendingSettings } from './settings-service';
 import { flushPendingAudits } from './support';
@@ -13,6 +16,13 @@ export interface SweepSummary {
   /** Audit events found in the outbox and copied to the audit table by this run. */
   readonly auditsSettled: number;
   readonly auditsUnsettled: number;
+  /** Stored events pushed to the queue again, and rows purged past retention. */
+  readonly eventsRequeued: number;
+  readonly eventsPurged: number;
+  readonly notificationsDelivered: number;
+  readonly notificationsStillFailing: number;
+  readonly propertiesRepaired: number;
+  readonly propertiesStillFailing: number;
 }
 
 /**
@@ -46,6 +56,31 @@ export async function dailySweep(deps: Deps, correlationId: string): Promise<Swe
     flushed = { ...flushed, failed: flushed.failed + 1 };
   }
 
+  // Pipeline repair (ADR 0009). Each repair is idempotent and isolated: one failing never blocks
+  // the others or the re-evaluation below.
+  const repairs = {
+    eventsRequeued: 0,
+    eventsPurged: 0,
+    notificationsDelivered: 0,
+    notificationsStillFailing: 0,
+    propertiesRepaired: 0,
+    propertiesStillFailing: 0,
+  };
+  try {
+    const r = await repairInbox(deps);
+    repairs.eventsRequeued = r.requeued;
+    repairs.eventsPurged = r.purged;
+  } catch {
+    deps.logger.error('sweep.inbox_repair_failed', { correlationId });
+  }
+  try {
+    const r = await repairNotifications(deps);
+    repairs.notificationsDelivered = r.delivered;
+    repairs.notificationsStillFailing = r.stillFailing;
+  } catch {
+    deps.logger.error('sweep.notification_repair_failed', { correlationId });
+  }
+
   for (;;) {
     const batch = await deps.commitments.listOpen(after, BATCH);
     if (batch.length === 0) break;
@@ -76,7 +111,17 @@ export async function dailySweep(deps: Deps, correlationId: string): Promise<Swe
     after = batch[batch.length - 1]?.id ?? null;
     if (batch.length < BATCH || after === null) break;
   }
+  // Derived properties last: they mirror the freshly re-evaluated ledger.
+  try {
+    const r = await repairIssueProperties(deps);
+    repairs.propertiesRepaired = r.repaired;
+    repairs.propertiesStillFailing = r.stillFailing;
+  } catch {
+    deps.logger.error('sweep.property_repair_failed', { correlationId });
+  }
+
   deps.logger.info('sweep.done', {
+    ...repairs,
     examined,
     evaluated,
     statusChanges,
@@ -92,6 +137,7 @@ export async function dailySweep(deps: Deps, correlationId: string): Promise<Swe
     failures,
     auditsSettled: flushed.settled,
     auditsUnsettled: flushed.failed,
+    ...repairs,
   };
 }
 

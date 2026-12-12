@@ -17,6 +17,7 @@ import type {
   CommitmentWriteResult,
   CommitmentLink,
   Deps,
+  InboxRecord,
   KeptIssueProperty,
   NotificationKey,
   OwnerNotification,
@@ -61,8 +62,24 @@ export interface FakeWorld {
   audit: AuditEvent[];
   notifications: Map<
     string,
-    { state: 'PENDING' | 'SENT' | 'FAILED'; attempts: number; leaseUntil: number }
+    {
+      state: 'PENDING' | 'SENT' | 'FAILED';
+      attempts: number;
+      leaseUntil: number;
+      payload: string | null;
+      key: NotificationKey;
+      commentId?: string | null;
+    }
   >;
+  inbox: Map<string, InboxRecord>;
+  eventQueue: string[];
+  propertyDirty: Map<string, { dirtyAt: IsoInstant; attempts: number; lastError: string | null }>;
+  /** Scripted Jira answers for the event worker (issue -> parent id, version -> issue ids). */
+  resolver: {
+    parents: Map<string, string | null>;
+    versions: Map<string, string[] | string>;
+    versionsTruncated: boolean;
+  };
   acceptances: Map<string, Acceptance>;
   settings: Map<string, string>;
   pendingSettingsAudit: AuditEvent | null;
@@ -75,6 +92,8 @@ export interface FakeWorld {
   behaviour: {
     facts: DeliveryFacts | (() => DeliveryFacts | Promise<DeliveryFacts>);
     notifierFails: boolean;
+    enqueueEventFails: boolean;
+    notifierReason: 'NOT_CONNECTED' | 'INVALID_OWNER' | 'NO_TARGET' | null;
     notifierNotConnected: boolean;
     gatewayFails: boolean;
     propertyWriteFails: boolean;
@@ -108,10 +127,11 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
     links: new Map<string, CommitmentLink>(),
     evaluations: [] as StoredEvaluation[],
     audit: [] as AuditEvent[],
-    notifications: new Map<
-      string,
-      { state: 'PENDING' | 'SENT' | 'FAILED'; attempts: number; leaseUntil: number }
-    >(),
+    notifications: new Map(),
+    inbox: new Map<string, InboxRecord>(),
+    eventQueue: [] as string[],
+    propertyDirty: new Map(),
+    resolver: { parents: new Map(), versions: new Map(), versionsTruncated: false },
     acceptances: new Map<string, Acceptance>(),
     settings: new Map<string, string>(),
     pendingSettingsAudit: null,
@@ -128,6 +148,8 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
         detail: 'unset',
       } as DeliveryFacts | (() => DeliveryFacts | Promise<DeliveryFacts>),
       notifierFails: false,
+      enqueueEventFails: false,
+      notifierReason: null,
       notifierNotConnected: false,
       gatewayFails: false,
       propertyWriteFails: false,
@@ -304,7 +326,7 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
         Promise.resolve(world.audit.filter((e) => e.commitmentId === c).slice(-limit)),
     },
     notifications: {
-      claim: (key, now, opts): Promise<ClaimResult> => {
+      claim: (key, now, opts, payload): Promise<ClaimResult> => {
         const k = nk(key);
         const nowMs = Date.parse(now);
         const cur = world.notifications.get(k);
@@ -313,6 +335,8 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
             state: 'PENDING',
             attempts: 1,
             leaseUntil: nowMs + opts.leaseSeconds * 1000,
+            payload,
+            key,
           });
           return Promise.resolve('CLAIMED');
         }
@@ -321,21 +345,187 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
           return Promise.resolve('IN_PROGRESS');
         if (cur.attempts >= opts.maxAttempts) return Promise.resolve('EXHAUSTED');
         world.notifications.set(k, {
+          ...cur,
           state: 'PENDING',
           attempts: cur.attempts + 1,
           leaseUntil: nowMs + opts.leaseSeconds * 1000,
         });
         return Promise.resolve('CLAIMED');
       },
-      markSent: (key) => {
+      markSent: (key, commentId) => {
         const cur = world.notifications.get(nk(key));
-        if (cur !== undefined) cur.state = 'SENT';
+        if (cur !== undefined) {
+          cur.state = 'SENT';
+          cur.commentId = commentId;
+        }
         return Promise.resolve();
       },
       markFailed: (key) => {
         const cur = world.notifications.get(nk(key));
         if (cur !== undefined) cur.state = 'FAILED';
         return Promise.resolve();
+      },
+      markAbandoned: (key) => {
+        const cur = world.notifications.get(nk(key));
+        if (cur !== undefined && cur.state !== 'SENT') {
+          cur.state = 'FAILED';
+          cur.attempts = 1_000;
+        }
+        return Promise.resolve();
+      },
+      listRecoverable: (now, opts, limit) =>
+        Promise.resolve(
+          [...world.notifications.values()]
+            .filter(
+              (n) =>
+                n.state !== 'SENT' &&
+                n.payload !== null &&
+                n.attempts < opts.maxAttempts &&
+                n.leaseUntil <= Date.parse(now),
+            )
+            .slice(0, limit)
+            .map((n) => ({ key: n.key, payload: n.payload as string })),
+        ),
+    },
+    inbox: {
+      register: (e) => {
+        if (world.inbox.has(e.fingerprint)) return Promise.resolve('EXISTS');
+        world.inbox.set(e.fingerprint, {
+          fingerprint: e.fingerprint,
+          eventType: e.eventType,
+          state: 'PENDING',
+          attempts: 0,
+          lastError: null,
+          eventAt: e.eventAt,
+          receivedAt: e.receivedAt,
+          queuedAt: null,
+          startedAt: null,
+          updatedAt: e.receivedAt,
+          payload: e.payload,
+        });
+        return Promise.resolve('NEW');
+      },
+      get: (fp) => Promise.resolve(world.inbox.get(fp) ?? null),
+      markQueued: (fp, at) => {
+        const r = world.inbox.get(fp);
+        if (r !== undefined && (r.state === 'PENDING' || r.state === 'RETRY_PENDING')) {
+          world.inbox.set(fp, { ...r, state: 'QUEUED', queuedAt: at, updatedAt: at });
+        }
+        return Promise.resolve();
+      },
+      claimProcessing: (fp, at, lease) => {
+        const r = world.inbox.get(fp);
+        if (r === undefined) return Promise.resolve(false);
+        const stale =
+          r.state === 'PROCESSING' && Date.parse(r.updatedAt) <= Date.parse(at) - lease * 1000;
+        if (
+          r.state === 'COMPLETED' ||
+          r.state === 'FAILED_PERMANENT' ||
+          (r.state === 'PROCESSING' && !stale)
+        ) {
+          return Promise.resolve(false);
+        }
+        world.inbox.set(fp, {
+          ...r,
+          state: 'PROCESSING',
+          attempts: r.attempts + 1,
+          startedAt: at,
+          updatedAt: at,
+        });
+        return Promise.resolve(true);
+      },
+      markCompleted: (fp, at) => {
+        const r = world.inbox.get(fp);
+        if (r !== undefined)
+          world.inbox.set(fp, { ...r, state: 'COMPLETED', lastError: null, updatedAt: at });
+        return Promise.resolve();
+      },
+      markRetry: (fp, at, code) => {
+        const r = world.inbox.get(fp);
+        if (r !== undefined && r.state !== 'COMPLETED') {
+          world.inbox.set(fp, { ...r, state: 'RETRY_PENDING', lastError: code, updatedAt: at });
+        }
+        return Promise.resolve();
+      },
+      markFailed: (fp, at, code) => {
+        const r = world.inbox.get(fp);
+        if (r !== undefined && r.state !== 'COMPLETED') {
+          world.inbox.set(fp, { ...r, state: 'FAILED_PERMANENT', lastError: code, updatedAt: at });
+        }
+        return Promise.resolve();
+      },
+      listStalled: (now, olderThan, limit) =>
+        Promise.resolve(
+          [...world.inbox.values()]
+            .filter(
+              (r) =>
+                ['PENDING', 'QUEUED', 'RETRY_PENDING', 'PROCESSING'].includes(r.state) &&
+                Date.parse(r.updatedAt) <= Date.parse(now) - olderThan * 1000,
+            )
+            .slice(0, limit),
+        ),
+      purge: (before, limit) => {
+        let n = 0;
+        for (const [fp, r] of world.inbox) {
+          if (n >= limit) break;
+          if (
+            (r.state === 'COMPLETED' || r.state === 'FAILED_PERMANENT') &&
+            Date.parse(r.updatedAt) <= Date.parse(before)
+          ) {
+            world.inbox.delete(fp);
+            n += 1;
+          }
+        }
+        return Promise.resolve(n);
+      },
+    },
+    propertySync: {
+      markDirty: (issueId, at) => {
+        const cur = world.propertyDirty.get(issueId);
+        world.propertyDirty.set(issueId, {
+          dirtyAt: at,
+          attempts: cur?.attempts ?? 0,
+          lastError: cur?.lastError ?? null,
+        });
+        return Promise.resolve();
+      },
+      listDirty: (limit) =>
+        Promise.resolve(
+          [...world.propertyDirty.entries()]
+            .slice(0, limit)
+            .map(([issueId, v]) => ({ issueId, dirtyAt: v.dirtyAt })),
+        ),
+      clear: (issueId, dirtyAt) => {
+        if (world.propertyDirty.get(issueId)?.dirtyAt === dirtyAt)
+          world.propertyDirty.delete(issueId);
+        return Promise.resolve();
+      },
+      recordFailure: (issueId, code) => {
+        const cur = world.propertyDirty.get(issueId);
+        if (cur !== undefined)
+          world.propertyDirty.set(issueId, { ...cur, attempts: cur.attempts + 1, lastError: code });
+        return Promise.resolve();
+      },
+    },
+    eventResolver: {
+      parentOf: (id) => {
+        const v = world.resolver.parents.get(id);
+        if (typeof v === 'string' && v.startsWith('ERR:')) {
+          return Promise.resolve({ ok: false, reason: v.slice(4) as 'NOT_FOUND' });
+        }
+        return Promise.resolve({ ok: true, parentId: v ?? null });
+      },
+      issuesWithVersion: (id) => {
+        const v = world.resolver.versions.get(id);
+        if (v === undefined || v === 'ERR:NOT_FOUND')
+          return Promise.resolve({ ok: false, reason: 'NOT_FOUND' });
+        if (typeof v === 'string')
+          return Promise.resolve({ ok: false, reason: v.slice(4) as 'RATE_LIMITED' });
+        return Promise.resolve({
+          ok: true,
+          issueIds: v,
+          truncated: world.resolver.versionsTruncated,
+        });
       },
     },
     acceptances: {
@@ -424,6 +614,14 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
         if (world.behaviour.notifierFails) return Promise.reject(new Error('jira down'));
         if (world.behaviour.notifierNotConnected)
           return Promise.resolve({ delivered: false, reason: 'NOT_CONNECTED' });
+        if (world.behaviour.notifierReason !== null)
+          return Promise.resolve({ delivered: false, reason: world.behaviour.notifierReason });
+        // Reconciliation by marker, like the real adapter: a notification already "posted" is reused.
+        const prior = world.sentNotifications.findIndex(
+          (s) => s.notificationKey === n.notificationKey,
+        );
+        if (prior >= 0)
+          return Promise.resolve({ delivered: true, commentId: `c-${String(prior + 1)}` });
         world.sentNotifications.push(n);
         return Promise.resolve({
           delivered: true,
@@ -458,6 +656,11 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
       enqueue: (id, reason) => {
         if (world.behaviour.queueFails) return Promise.reject(new Error('queue down'));
         world.queued.push({ id, reason });
+        return Promise.resolve();
+      },
+      enqueueEvent: (fp) => {
+        if (world.behaviour.enqueueEventFails) return Promise.reject(new Error('queue down'));
+        world.eventQueue.push(fp);
         return Promise.resolve();
       },
     },

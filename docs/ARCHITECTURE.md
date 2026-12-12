@@ -86,3 +86,29 @@ Transient 429/503 are retried at most twice (<= 5 s each). Facts are never cache
   facts through the existing `DeliveryFactsProvider`, the stored previous evaluation, then `evaluate()`.
 - **Ranking:** `domain/forecast/slack-ranking.ts` (see ADR 0008). **Simulation:** `application/issue-context.ts`
   `simulateSlip` + `domain/forecast/simulate-slip.ts`. Refreshes on `JIRA_ISSUE_CHANGED`.
+
+## Event-driven pipeline (Stage 4, ADR 0009)
+
+| Step                                  | Where                                                                  | Notes                                                                    |
+| ------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Trigger (7 events, one function each) | `functions/triggers/jira-events.ts`                                    | validates, stores, queues; never calls Jira                              |
+| Normalise + relevance + fingerprint   | `application/jira-events.ts`                                           | pure; changelog fallback = relevant                                      |
+| Ingest, worker, repair                | `application/event-pipeline.ts`                                        | inbox CAS, retries, stage timings                                        |
+| Queue                                 | `infrastructure/forge-queue.ts`, queue `recompute-queue`               | `@forge/events` 3.x; concurrency keys                                    |
+| Consumer                              | `functions/consumers/recompute-consumer.ts`                            | returns `InvocationError` for transient failures                         |
+| Recompute (unchanged engine)          | `application/recompute.ts`                                             | claim notification → audit → evaluation → lifecycle → deliver → property |
+| Notification                          | `application/notifications.ts`, `infrastructure/jira/jira-notifier.ts` | outbox row, marker reconciliation, ADF mention                           |
+| Property sync                         | `application/issue-property-sync.ts`                                   | dirty mark → write → clear                                               |
+| Repair                                | `application/sweep.ts` (daily)                                         | audit outbox, settings slot, inbox, notifications, properties            |
+
+**Worker lifecycle:** `PENDING → QUEUED → PROCESSING → COMPLETED`; `RETRY_PENDING` after a transient failure
+(backoff 5·2^n s, ≤ 900 s, 6 attempts); `FAILED_PERMANENT` after that or for a corrupt event.
+
+**Stage timing** (per event, in `event_inbox.timings` and the `worker.completed` log): `triggerIngressMs`
+(Jira event time → trigger), `queueWaitMs`, `workerMs`, `endToEndMs`. The Jira API time is visible as the
+difference inside `workerMs`; notification latency is the `notification_dedupe` row's claim→sent interval.
+
+**Operations.** A stuck event shows as `event_inbox.state` PENDING/QUEUED/PROCESSING older than 10 minutes:
+the next daily sweep pushes it again (`sweep.done.eventsRequeued`). `FAILED_PERMANENT` rows keep
+`last_error`. Dirty properties: `issue_property_sync`. Unsent notifications: `notification_dedupe`
+with `delivery_state <> 'SENT'` and `attempts < 5`. Structured logs never contain ARR, titles or Jira text.

@@ -41,7 +41,44 @@ modules:
     - key: schema-migration-consumer
       queue: schema-migration-queue
       function: migration-run
+    # @forge/events 3.x: `function` names the consumer function (the older `resolver` form is not used).
+    - key: recompute-consumer
+      queue: recompute-queue
+      function: recompute-run
   trigger:
+    # Jira events that can move a delivery forecast. Only what Kept consumes: issue updates (the
+    # handler filters by changelog) and deletions, and the version events that change release data.
+    # Not subscribed on purpose: created:issue (a new child under a linked epic is picked up by the
+    # next related event or the daily sweep), issuelink events and moved/archived versions (Kept
+    # reads none of them). The handler never calls Jira; it stores the event and queues it.
+    - key: jira-issue-updated-trigger
+      function: jira-issue-updated
+      events:
+        - avi:jira:updated:issue
+    - key: jira-issue-deleted-trigger
+      function: jira-issue-deleted
+      events:
+        - avi:jira:deleted:issue
+    - key: jira-version-updated-trigger
+      function: jira-version-updated
+      events:
+        - avi:jira:updated:version
+    - key: jira-version-released-trigger
+      function: jira-version-released
+      events:
+        - avi:jira:released:version
+    - key: jira-version-unreleased-trigger
+      function: jira-version-unreleased
+      events:
+        - avi:jira:unreleased:version
+    - key: jira-version-deleted-trigger
+      function: jira-version-deleted
+      events:
+        - avi:jira:deleted:version
+    - key: jira-version-merged-trigger
+      function: jira-version-merged
+      events:
+        - avi:jira:merged:version
     - key: lifecycle-trigger
       function: migration-enqueue
       events:
@@ -61,6 +98,23 @@ modules:
       handler: functions/triggers/lifecycle-trigger.enqueueMigration
     - key: daily-reconciliation
       handler: functions/scheduled/daily-reconciliation.dailyReconciliation
+    - key: recompute-run
+      handler: functions/consumers/recompute-consumer.handler
+      timeoutSeconds: 300
+    - key: jira-issue-updated
+      handler: functions/triggers/jira-events.issueUpdated
+    - key: jira-issue-deleted
+      handler: functions/triggers/jira-events.issueDeleted
+    - key: jira-version-updated
+      handler: functions/triggers/jira-events.versionUpdated
+    - key: jira-version-released
+      handler: functions/triggers/jira-events.versionReleased
+    - key: jira-version-unreleased
+      handler: functions/triggers/jira-events.versionUnreleased
+    - key: jira-version-deleted
+      handler: functions/triggers/jira-events.versionDeleted
+    - key: jira-version-merged
+      handler: functions/triggers/jira-events.versionMerged
 resources:
   - key: ledger-ui
     path: src/frontend/index.tsx

@@ -51,3 +51,19 @@ green every time (5 consecutive full runs). Pinning `pool: 'forks'` did **not** 
 Hypothesis, not confirmed: a path-form difference makes vitest load two copies of its runner.
 Workaround: run the suite from PowerShell or cmd. If this recurs in CI or on another machine, treat it as a
 real defect and investigate before trusting results.
+
+## Stage 4 tests
+
+| Area                      | File                                                                | What it proves                                                                                                                                |
+| ------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Event normalisation       | `tests/unit/application/jira-events.test.ts`                        | relevance by changelog, fallbacks, self-generated handling, fingerprint determinism, malformed input                                          |
+| Notification policy       | `tests/unit/forecast/notification-policy.test.ts`                   | the documented transition table, totality                                                                                                     |
+| Ingest / worker / repair  | `tests/unit/application/event-pipeline.test.ts`                     | duplicates, concurrency, out-of-order, shared epic, version mapping and fan-out fallback, retries, permanent failure, recovery, stage timings |
+| Notifications             | `tests/unit/application/notifications.test.ts`                      | content without ARR, dedupe, abandonment, unknown-outcome reconciliation, claim release, repair, Jira comment adapter                         |
+| SQL repositories          | `tests/unit/infrastructure/forge-sql/pipeline-repositories.test.ts` | inbox CAS, lease takeover, property dirty mark, notification outbox                                                                           |
+| Adapters + SQL end-to-end | `tests/unit/infrastructure/jira/pipeline-adapters.test.ts`          | queue producer errors, trigger/consumer handlers, resolver, whole pipeline on SQLite                                                          |
+| Manifest                  | `tests/contract/manifest.test.ts`                                   | exact subscriptions, consumer form/queue parity, one scheduled trigger, migration pin                                                         |
+
+Timing numbers in tests come from the **injected fake clock** (measurement source: local test), not a site.
+Four ADR 0005 tests were rewritten for ADR 0009 (notification failure no longer blocks the commit; recovery is
+now announced); nothing else was weakened.

@@ -3,20 +3,19 @@ import type { Commitment } from '../domain/commitments/commitment.entity';
 import { transition } from '../domain/commitments/commitment.lifecycle';
 import { evaluate } from '../domain/forecast/evaluation-outcome';
 import type { EvaluationOutcome } from '../domain/forecast/evaluation-outcome';
-import type { DeliveryFacts, EvaluationStatus } from '../domain/forecast/forecast.types';
+import type { DeliveryFacts } from '../domain/forecast/forecast.types';
 import { deterministicUuid } from '../domain/shared/ids';
-import { conflict, dependencyFailed, notFound } from '../domain/shared/domain-error';
+import { notFound } from '../domain/shared/domain-error';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
 import { ensureAcceptanceRequested } from './acceptance-request';
 import { syncIssueProperty } from './issue-property-sync';
 import type { CommitmentLink, Deps } from './ports';
+import { buildNotification, CLAIM, deliverNotification } from './notifications';
+import type { NotificationKey, OwnerNotification } from './ports';
 import { appendAudit, loadForecastConfig, persistChange, toStoredEvaluation } from './support';
 
 const SYSTEM_ACTOR = 'system:kept';
-const NOTIFY_ON: readonly EvaluationStatus[] = ['AT_RISK', 'BREACHED', 'UNPLANNED'];
-const LEASE_SECONDS = 300;
-const MAX_NOTIFY_ATTEMPTS = 5;
 const MAX_CAS_RETRIES = 2;
 
 export type NotificationOutcome =
@@ -26,7 +25,9 @@ export type NotificationOutcome =
   | 'EXHAUSTED'
   | 'IN_PROGRESS'
   /** No notification channel is connected; the evaluation is still committed, the gap is audited. */
-  | 'NOT_CONNECTED';
+  | 'NOT_CONNECTED'
+  /** Delivery failed or was refused; recoverable from the claim row by the next run or the repair. */
+  | 'FAILED';
 
 export type RecomputeResult =
   | { readonly kind: 'SKIPPED'; readonly reason: 'NOT_OPEN' }
@@ -60,11 +61,6 @@ async function readFacts(
       detail: 'Jira delivery facts could not be read.',
     };
   }
-}
-
-function notificationIssueKey(links: readonly CommitmentLink[]): string | null {
-  const sorted = [...links].sort((a, b) => a.issueKey.localeCompare(b.issueKey));
-  return (sorted.find((l) => l.role === 'PRIMARY') ?? sorted[0])?.issueKey ?? null;
 }
 
 /**
@@ -107,94 +103,86 @@ export async function recomputeCommitment(
   const to = outcome.newStatus;
   const from = outcome.previousStatus;
 
-  // 1. Announce a worsening transition at most once (gate: notification ledger).
+  // 1. Record the INTENT to notify before committing: the claim stores the full notification, so
+  //    if the process dies after the commit point the repair delivers it from the row. At most one
+  //    claim exists per (commitment, from, to, day): replays and concurrent workers cannot add one.
   let notification: NotificationOutcome = 'NOT_NEEDED';
-  if (outcome.statusChanged && NOTIFY_ON.includes(to)) {
+  let toDeliver: { key: NotificationKey; payload: OwnerNotification } | null = null;
+  if (outcome.statusChanged) {
     const key = { commitmentId, fromStatus: from, toStatus: to, onDate: deps.clock.today() };
-    const claim = await deps.notifications.claim(key, deps.clock.now(), {
-      leaseSeconds: LEASE_SECONDS,
-      maxAttempts: MAX_NOTIFY_ATTEMPTS,
-    });
-    if (claim === 'CLAIMED') {
-      try {
-        const sent = await deps.notifier.notifyOwner({
+    const built = buildNotification(initial, outcome, links, key);
+    if (built !== null) {
+      const claim = await deps.notifications.claim(
+        key,
+        deps.clock.now(),
+        CLAIM,
+        JSON.stringify(built),
+      );
+      if (claim === 'CLAIMED') {
+        toDeliver = { key, payload: built };
+      } else if (claim === 'IN_PROGRESS') {
+        notification = 'IN_PROGRESS';
+      } else if (claim === 'ALREADY_SENT') {
+        notification = 'DEDUPED';
+      } else {
+        notification = 'EXHAUSTED';
+        deps.logger.error('notification.exhausted', { commitmentId, correlationId });
+        await appendAudit(deps, {
+          id: deterministicUuid(
+            `notification-exhausted:${commitmentId}:${from}:${to}:${key.onDate}`,
+          ),
           commitmentId,
-          ownerAccountId: initial.ownerAccountId,
-          issueKey: notificationIssueKey(links),
-          title: initial.title,
-          fromStatus: from,
-          toStatus: to,
-          explanation: outcome.explanation,
-          nextAction: outcome.requiredNextAction,
-          forecastDate: outcome.forecastDate,
-          dueDate: outcome.dueDate,
+          type: 'NOTIFICATION_FAILED',
+          actor: SYSTEM_ACTOR,
+          before: { status: from },
+          after: { status: to },
+          correlationId,
         });
-        if (sent.delivered) {
-          await deps.notifications.markSent(key, sent.commentId, deps.clock.now());
-          notification = 'SENT';
-        } else {
-          // Nothing can be delivered by this build. Do not mark it sent and do not block the
-          // evaluation: record the gap in the audit trail so it is never mistaken for a delivery.
-          await deps.notifications.markFailed(key, deps.clock.now());
-          notification = 'NOT_CONNECTED';
-          deps.logger.warn('notification.not_connected', { commitmentId, correlationId });
-          await appendAudit(deps, {
-            id: deterministicUuid(`notification-gap:${commitmentId}:${from}:${to}:${key.onDate}`),
-            commitmentId,
-            type: 'NOTIFICATION_FAILED',
-            actor: SYSTEM_ACTOR,
-            before: { status: from },
-            after: { status: to, reason: sent.reason },
-            correlationId,
-          });
-        }
-      } catch {
-        await deps.notifications.markFailed(key, deps.clock.now());
-        deps.logger.error('notification.failed', { commitmentId, correlationId });
-        // Not committing the evaluation means the retry sees the same transition and re-claims.
-        return err(dependencyFailed('The owner notification could not be sent.'));
       }
-    } else if (claim === 'IN_PROGRESS') {
-      return err(conflict('Another worker is sending this notification; retry later.'));
-    } else if (claim === 'ALREADY_SENT') {
-      notification = 'DEDUPED';
-    } else {
-      notification = 'EXHAUSTED';
-      deps.logger.error('notification.exhausted', { commitmentId, correlationId });
-      await appendAudit(deps, {
-        commitmentId,
-        type: 'NOTIFICATION_FAILED',
-        actor: SYSTEM_ACTOR,
-        before: { status: from },
-        after: { status: to },
-        correlationId,
-      });
     }
   }
 
-  // 2. Commit point: the evaluation row (idempotent id) and the transition's audit event.
-  if (latest?.inputsHash !== outcome.evaluation.inputsHash || outcome.statusChanged) {
-    const evalId = deterministicUuid(`evaluation:${commitmentId}:${outcome.evaluation.inputsHash}`);
-    await deps.evaluations.append(toStoredEvaluation(evalId, outcome));
-  }
-  if (outcome.statusChanged) {
-    const auditId = deterministicUuid(
-      `risk:${commitmentId}:${outcome.evaluation.inputsHash}:${from}:${to}`,
-    );
-    await appendAudit(deps, {
-      id: auditId,
-      commitmentId,
-      type: 'RISK_STATUS_CHANGED',
-      actor: SYSTEM_ACTOR,
-      before: { status: from, forecastDate: outcome.previousForecastDate },
-      after: {
-        status: to,
-        forecastDate: outcome.forecastDate,
-        reasonCodes: outcome.reasonCodes,
-        trigger: request.trigger,
-      },
-      correlationId,
-    });
+  // 2. Transition record, then the commit point. The audit event is written FIRST under a
+  //    deterministic id and the evaluation row (the commit point: `previousStatus` is read from it)
+  //    LAST. Reason: if the order were reversed, a crash between the two would leave a committed
+  //    evaluation with no audit event, and the retry would see no transition and never write it.
+  //    This way a failure after the audit simply re-runs both idempotent writes. Trade-off (ADR
+  //    0009): until the evaluation lands, the trail can name a transition the cache has not yet
+  //    taken; the retry or the daily sweep closes that gap.
+  try {
+    if (outcome.statusChanged) {
+      const auditId = deterministicUuid(
+        `risk:${commitmentId}:${outcome.evaluation.inputsHash}:${from}:${to}`,
+      );
+      await appendAudit(deps, {
+        id: auditId,
+        commitmentId,
+        type: 'RISK_STATUS_CHANGED',
+        actor: SYSTEM_ACTOR,
+        before: { status: from, forecastDate: outcome.previousForecastDate },
+        after: {
+          status: to,
+          forecastDate: outcome.forecastDate,
+          reasonCodes: outcome.reasonCodes,
+          trigger: request.trigger,
+        },
+        correlationId,
+      });
+    }
+
+    if (latest?.inputsHash !== outcome.evaluation.inputsHash || outcome.statusChanged) {
+      const evalId = deterministicUuid(
+        `evaluation:${commitmentId}:${outcome.evaluation.inputsHash}`,
+      );
+      await deps.evaluations.append(toStoredEvaluation(evalId, outcome));
+    }
+  } catch (error) {
+    // The claim above promised a delivery that will not happen in this run: release it so the
+    // retry (or the repair) can claim it immediately instead of waiting out the lease.
+    if (toDeliver !== null) {
+      await deps.notifications.markFailed(toDeliver.key, deps.clock.now()).catch(() => undefined);
+    }
+    throw error;
   }
 
   // 3. Lifecycle: Jira Done detects delivery but never fulfils the promise.
@@ -280,6 +268,20 @@ export async function recomputeCommitment(
   if (fresh.riskStatus !== to) {
     const cas = await deps.commitments.setRiskStatus(commitmentId, fresh.riskStatus, to);
     if (cas === 'CONFLICT') deps.logger.warn('recompute.status_cache_conflict', { commitmentId });
+  }
+
+  // 5a. Deliver the owner notification only now that the transition and its audit are recorded.
+  //     A failure here never undoes the transition: the claim row keeps the payload, so the next
+  //     run or the daily repair delivers it (the notifier reconciles by marker first).
+  if (toDeliver !== null) {
+    const delivered = await deliverNotification(
+      deps,
+      toDeliver.key,
+      toDeliver.payload,
+      correlationId,
+    );
+    notification =
+      delivered === 'SENT' ? 'SENT' : delivered === 'NOT_CONNECTED' ? 'NOT_CONNECTED' : 'FAILED';
   }
 
   // 5. Derived Jira property (best effort; repaired by the sweep).

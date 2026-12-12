@@ -143,3 +143,22 @@ adapters remain honest "not connected" stubs until Slice 3/4.
 | Human `C-101` numbering                                                                      | NOT DONE                                                                           | needs a data-model change; `K-XXXXXXXX` handle used                  |
 | Sprint dates / throughput not simulated                                                      | KNOWN LIMIT                                                                        | Stage 2 adapter does not read them                                   |
 | Panel statuses are live; ledger shows last stored                                            | KNOWN                                                                              | converge after Stage 4 recompute                                     |
+
+## Master execution — Stage 4 (2026-12-12)
+
+| Item                                                                                             | Status                                                           | Evidence / prerequisite                                   |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- | --------------------------------------------------------- |
+| 7 Jira event subscriptions, one trigger + handler each; offline schema valid                     | PASS (contract + validate) / **BLOCKED** (live delivery)         | `manifest.test.ts`; ADR 0009                              |
+| Normalised, versioned, validated event contract; relevance by changelog; fallbacks               | PASS                                                             | `jira-events.test.ts`                                     |
+| Durable inbox, dedupe by fingerprint, queue failure recovery                                     | PASS (fakes + SQLite)                                            | `event-pipeline.test.ts`, `pipeline-repositories.test.ts` |
+| Forge queue producer + consumer (`@forge/events` 3.x `function` form, `InvocationError`)         | PASS (mocked SDK) / **BLOCKED** (live)                           | `pipeline-adapters.test.ts`                               |
+| Worker: fresh facts, per-commitment evaluation, shared epic, version mapping + fan-out fallback  | PASS                                                             | `event-pipeline.test.ts`                                  |
+| Retries: transient vs permanent, bounded, state recorded                                         | PASS                                                             | `event-pipeline.test.ts`                                  |
+| Audit durable and recoverable (audit-before-commit-point; outbox for edits)                      | PASS (SQLite)                                                    | ADR 0009 item 7                                           |
+| Property sync: dirty mark + repair, never rolls back                                             | PASS                                                             | `event-pipeline.test.ts`, `pipeline-repositories.test.ts` |
+| Owner notification: policy, outbox, marker reconciliation, no ARR, ADF mention                   | PASS (fake Jira) / **BLOCKED** (live comment, mention rendering) | `notifications.test.ts`                                   |
+| Daily sweep repairs inbox, notifications, properties, audit, settings (single scheduled trigger) | PASS                                                             | `event-pipeline.test.ts`                                  |
+| Stage timings measured                                                                           | PASS (fake clock only) / **BLOCKED** (real latency)              | `event-pipeline.test.ts`; no figure from a site exists    |
+| "Update pending / last evaluated" in the UI                                                      | NOT DONE                                                         | no UI change in Stage 4; manual re-evaluate still exists  |
+| 5-minute drain trigger for faster recovery                                                       | NOT DONE                                                         | owner decision (ADR 0009 item 12)                         |
+| `created:issue` / issue-link events                                                              | NOT SUBSCRIBED                                                   | documented in ADR 0009                                    |

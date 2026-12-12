@@ -58,6 +58,35 @@ export class FakeGateway implements JiraGateway {
     return status(200);
   }
 
+  readonly comments: { issue: string; body: unknown; id: string }[] = [];
+  commentResponse: ((issue: string) => JiraResponse | Promise<JiraResponse>) | null = null;
+  listResponse: ((issue: string) => JiraResponse | Promise<JiraResponse>) | null = null;
+
+  async addComment(issue: string, body: unknown): Promise<JiraResponse> {
+    this.calls.push({ op: 'addComment', actor: 'app-only', arg: issue, detail: body });
+    if (this.commentResponse !== null) return this.commentResponse(issue);
+    const id = String(9000 + this.comments.length);
+    this.comments.push({ issue, body, id });
+    return { status: 201, body: { id }, retryAfterSeconds: null };
+  }
+
+  async listComments(issue: string, startAt: number, maxResults: number): Promise<JiraResponse> {
+    this.calls.push({
+      op: 'listComments',
+      actor: 'app-only',
+      arg: issue,
+      detail: { startAt, maxResults },
+    });
+    if (this.listResponse !== null) return this.listResponse(issue);
+    const mine = this.comments.filter((c) => c.issue === issue);
+    return ok({
+      comments: mine.slice(startAt, startAt + maxResults).map((c) => ({ id: c.id, body: c.body })),
+      total: mine.length,
+      startAt,
+      maxResults,
+    });
+  }
+
   async deleteIssueProperty(id: string, key: string): Promise<JiraResponse> {
     this.calls.push({ op: 'deleteProperty', actor: 'app-only', arg: `${id}/${key}` });
     if (this.propertyResponse !== null) return this.answer(this.propertyResponse, id);
