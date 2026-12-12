@@ -18,7 +18,8 @@
     "test:coverage": "vitest run --coverage",
     "check:runtime": "node scripts/check-runtime.mjs",
     "forge:lint": "forge lint",
-    "verify": "npm run format:check && npm run lint && npm run typecheck && npm test"
+    "verify": "npm run format:check && npm run lint && npm run typecheck && npm test",
+    "preview": "vite --config preview/vite.config.ts"
   },
   "dependencies": {
     "@forge/api": "8.6.0",

@@ -56,3 +56,21 @@ Adding Forge packages made npm 11 rewrite `package-lock.json` without the per-pl
 native binding"). The 29 entries from the previous lockfile were restored (same versions and integrity
 hashes) and `npm ci` verified. If a future `npm install` strips them again, restore them rather than
 installing a single platform's binding with `--no-save`, or CI on another OS will fail.
+
+## Local UI preview (no Forge, no Jira)
+
+`npm run preview` starts Vite on <http://127.0.0.1:5173/>. It runs the **real** `src/frontend` code and the
+**real** application layer (`handleApiRequest`, the event pipeline, the notification policy) on the
+in-memory fakes from `tests/helpers`, seeded with the Northwind demo (five promises; C-101/C-104 share
+PLAT-12). `preview/shims/forge-react.tsx` is a DOM look-alike of the UI Kit components; `preview/backend.ts`
+replaces `@forge/bridge`.
+
+The toolbar switches role (editor sees ARR, viewer does not, admin sees settings), switches between the
+ledger and the issue panel (PLAT-12 / PLAT-20), and fires a _simulated_ Jira event ("slip release 4.2 to
+12 Feb"), which goes through the real ingest -> worker -> evaluate -> audit -> notification code.
+
+What it is **not**: it is not Forge, not Jira and not Atlassian's real components, so layout, theming,
+accessibility and the platform's behaviour are unverified. Data resets on every page load. Nothing leaves
+the browser. The real app can only be seen with `forge tunnel` / `forge deploy`, which need Node >= 22.23.4,
+`forge register` + `forge login` and a site (see ATLASSIAN_VERIFICATION.md section 5). `react-dom` is a
+transitive dependency used only by the preview.

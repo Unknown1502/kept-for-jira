@@ -19,7 +19,17 @@ const forbidLayers = (layers) =>
   }));
 
 export default defineConfig([
-  { ignores: ['node_modules/**', 'dist/**', 'coverage/**', '.forge/**', '.aqg/**'] },
+  {
+    ignores: [
+      'node_modules/**',
+      'dist/**',
+      'coverage/**',
+      '.forge/**',
+      '.aqg/**',
+      'preview/**',
+      '.playwright-mcp/**',
+    ],
+  },
   js.configs.recommended,
   tseslint.configs.strictTypeChecked,
   tseslint.configs.stylisticTypeChecked,
