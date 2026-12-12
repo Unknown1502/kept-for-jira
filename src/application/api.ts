@@ -1,4 +1,4 @@
-import { DomainError } from '../domain/shared/domain-error';
+import { DomainError, forbidden } from '../domain/shared/domain-error';
 import type { Result } from '../domain/shared/result';
 import { PersistenceError } from './errors';
 import { getAuditHistory } from './audit-history';
@@ -14,6 +14,8 @@ import {
   updateCommitment,
   waiveCommitment,
 } from './ledger-service';
+import { getIssueContext, simulateSlip } from './issue-context';
+import type { HostIssue } from './issue-context';
 import type { Caller, Deps } from './ports';
 import { previewEvaluation, reevaluateCommitment } from './reevaluate';
 import { getDisplaySettings, getSettings, updateSettings } from './settings-service';
@@ -41,7 +43,17 @@ export type ApiResponse<T = unknown> =
     };
 
 type Payload = Readonly<Record<string, unknown>>;
-type Handler = (deps: Deps, caller: Caller, payload: Payload) => Promise<Result<unknown>>;
+type Handler = (
+  deps: Deps,
+  caller: Caller,
+  payload: Payload,
+  host: HostIssue | null,
+) => Promise<Result<unknown>>;
+
+const noHost = (): Result<never> => ({
+  ok: false,
+  error: forbidden('This view is only available inside a Jira issue.'),
+});
 
 const bad = (field: string, message: string): Result<never> => ({
   ok: false,
@@ -126,6 +138,11 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       ? unlinkIssue(deps, caller, id, issueId)
       : Promise.resolve(bad('issueId', 'issueId is required.'));
   }),
+  // Issue-panel functions: the issue comes from the platform context (`host`), never the payload.
+  getIssueContext: (deps, caller, _p, host) =>
+    host === null ? Promise.resolve(noHost()) : getIssueContext(deps, caller, host),
+  simulateSlip: (deps, caller, p, host) =>
+    host === null ? Promise.resolve(noHost()) : simulateSlip(deps, caller, host, p),
   previewEvaluation: withId((deps, caller, id) => previewEvaluation(deps, caller, id)),
   reevaluateCommitment: withId((deps, caller, id) => reevaluateCommitment(deps, caller, id)),
   getSettings: (deps, caller) => getSettings(deps, caller),
@@ -140,6 +157,21 @@ function asPayload(value: unknown): Payload {
     : {};
 }
 
+const ISSUE_ID_RE = /^[1-9]\d{0,18}$/;
+const ISSUE_KEY_RE = /^[A-Z][A-Z0-9_]{1,49}-[1-9]\d{0,9}$/;
+
+/** Fail closed: anything that is not a well-formed issue id and key is "no host issue". */
+function asHostIssue(value: unknown): HostIssue | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const { issueId, issueKey } = value as Record<string, unknown>;
+  return typeof issueId === 'string' &&
+    ISSUE_ID_RE.test(issueId) &&
+    typeof issueKey === 'string' &&
+    ISSUE_KEY_RE.test(issueKey)
+    ? { issueId, issueKey }
+    : null;
+}
+
 const FAIL: ApiResponse<never> = {
   ok: false,
   error: { code: 'INTERNAL', message: 'Something went wrong. Please try again.', field: null },
@@ -150,6 +182,8 @@ export async function handleApiRequest(
   caller: unknown,
   name: string,
   payload: unknown,
+  /** Platform-supplied host issue (issue-context module only); validated, never taken from `payload`. */
+  host: unknown = null,
 ): Promise<ApiResponse> {
   // Fail closed: no platform-supplied identity, no access (even to read-only data).
   const accountId =
@@ -170,7 +204,7 @@ export async function handleApiRequest(
     };
   }
   try {
-    const result = await handler(deps, { accountId }, asPayload(payload));
+    const result = await handler(deps, { accountId }, asPayload(payload), asHostIssue(host));
     if (result.ok) return { ok: true, data: result.value };
     const { code, message, field } = result.error;
     return { ok: false, error: { code, message, field } };

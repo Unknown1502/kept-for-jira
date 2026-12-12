@@ -124,3 +124,22 @@ adapters remain honest "not connected" stubs until Slice 3/4.
 | Epic children via `parent = KEY`; sprint end dates; throughput history            | PARTIAL                                                   | children **unverified live**; sprint dates and throughput intentionally not read  |
 | `LINK_ISSUE_DELETED` audit when a linked issue disappears                         | NOT STARTED                                               | facts report NOT_FOUND today; no audit event yet (Stage 4 reconciliation)         |
 | New scope `write:jira-work`                                                       | PASS (pinned by test)                                     | only the issue-property PUT/DELETE uses it                                        |
+
+## Master execution — Stage 3 (2026-12-12)
+
+`npm run verify`: see TEAM.md for the latest counts. Nothing below has rendered on a live Jira site.
+
+| Item                                                                                         | Status                                                                             | Evidence / prerequisite                                              |
+| -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `jira:issueContext` module `kept-issue-panel` (native UI Kit, own resource, shared resolver) | PASS (manifest contract + offline schema validate) / **BLOCKED** (install, render) | `manifest.test.ts`; ATLASSIAN_VERIFICATION.md section 7              |
+| Host issue from platform context, never payload                                              | PASS (tests) / **resolver context shape PENDING live**                             | `tests/security/issue-context.test.ts`; ADR 0008                     |
+| Shared-epic aggregation: one row per promise, own contractual date                           | PASS (real engine, fake Jira)                                                      | `issue-context.test.ts`                                              |
+| Slack definition + ranking (unknown never safe) + deterministic ties                         | PASS                                                                               | `slack-ranking.test.ts`; sign convention verified against the engine |
+| Missing/deleted/forbidden/partial Jira data => UNKNOWN/partial, never green                  | PASS                                                                               | `issue-context.test.ts`                                              |
+| `simulate-slip` application operation                                                        | PASS                                                                               | `simulateSlip`; deterministic; validation                            |
+| Simulation side-effect freedom (guard Proxy, world snapshot, static check)                   | PASS                                                                               | `issue-context.test.ts`, `security/issue-context.test.ts`            |
+| ARR absent for non-editors on every panel path                                               | PASS                                                                               | `security/issue-context.test.ts`                                     |
+| Panel UI incl. what-if slider and "SIMULATION — NOT SAVED"                                   | PASS (types, lint, view-model) / **BLOCKED** (never rendered)                      | `IssuePanel.tsx`; docs/UI_ISSUE_PANEL.md                             |
+| Human `C-101` numbering                                                                      | NOT DONE                                                                           | needs a data-model change; `K-XXXXXXXX` handle used                  |
+| Sprint dates / throughput not simulated                                                      | KNOWN LIMIT                                                                        | Stage 2 adapter does not read them                                   |
+| Panel statuses are live; ledger shows last stored                                            | KNOWN                                                                              | converge after Stage 4 recompute                                     |

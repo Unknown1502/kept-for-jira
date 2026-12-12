@@ -69,3 +69,15 @@ runtime dependencies are exactly the Forge packages the platform requires (`@for
 - User text never reaches JQL unquoted (key match or an escaped quoted phrase); keys read from Jira are
   re-validated before being embedded in the children query; the `route` tag blocks path manipulation.
 - Error bodies from Jira are discarded (they can echo data); only the status is kept. Logs carry ids only.
+
+## Issue panel and simulation (Stage 3)
+
+- The issue the panel reports on comes from the platform invocation context, validated server-side; a
+  payload cannot choose it (tests: forged payload ids ignored, malformed or non-`jira:issueContext`
+  contexts fail closed).
+- The panel exposes the same data as the ledger to non-editors (status, dates, slack, explanation) and
+  nothing from the Jira issue itself: no summary, description, assignee or comments. ARR, `exposedArr` and
+  the simulation `exposure` are absent from non-editor responses. The Stage 2 trade-off stands: facts are
+  read as the app, so a viewer sees the derived status of promises on issues they cannot open.
+- `simulate-slip` cannot write: Proxy-guarded ports, world-snapshot equality and a static source check all
+  fail the build if a write path appears. Errors and logs carry no issue data or ARR.

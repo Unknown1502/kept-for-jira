@@ -7,6 +7,16 @@ modules:
       render: native
       resolver:
         function: kept-resolver
+  # Issue view panel. Works in the NEW Jira issue view only (not the old one).
+  jira:issueContext:
+    - key: kept-issue-panel
+      title: Customer commitments
+      label: Kept
+      description: Customer promises that depend on this issue, with a what-if delivery slip
+      resource: issue-panel-ui
+      render: native
+      resolver:
+        function: kept-resolver
   # Derived index maintained by Kept (SQL stays the source of truth). Enables
   #   keptActive > 0 ORDER BY keptDue
   # JQL indexing behaviour and latency are NOT verified on a live site.
@@ -54,6 +64,8 @@ modules:
 resources:
   - key: ledger-ui
     path: src/frontend/index.tsx
+  - key: issue-panel-ui
+    path: src/frontend/issue-panel.tsx
 permissions:
   scopes:
     # Read the invoking user's own groups (editor check) and own Administer Jira permission (settings).

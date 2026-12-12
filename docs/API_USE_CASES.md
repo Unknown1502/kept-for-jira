@@ -63,3 +63,21 @@ Every commitment change writes its audit event atomically with the change (ADR 0
 type, `before`/`after` (including the original and the revised due date on renegotiation), timestamp,
 correlation id, and the reason inside `after` where one is required. Failed, forbidden, invalid and
 conflicting calls write nothing.
+
+## Issue panel (Stage 3)
+
+Both functions need the **host issue from the platform context** (see ADR 0008); otherwise `FORBIDDEN`.
+Any signed-in user may call them (read-only, same visibility as the ledger); ARR is editors only.
+
+| Function                         | Payload                                                                                                                                         | Returns                                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `getIssueContext`                | none (payload ignored)                                                                                                                          | `{ issueKey, commitments[], ranking: 'LEAST_SLACK_FIRST', closedCount, commitmentsTruncated, hostIssue{state,reason,isDone,openChildCount,childrenTruncated}, exposedArr? }`; each commitment `{ id, reference, customerName, title, dueDate, lifecycleState, role, status, forecastDate, slackDays, reasonCodes, explanation, nextAction, evidence, arr? }`                                    |
+| `simulateSlip` (`simulate-slip`) | exactly one of `delayDays` (integer 0-365) or `deliveryDate` (`YYYY-MM-DD`, on/after the issue's current delivery date, at most 365 days later) | `{ simulation: 'NOT_SAVED', issueKey, delayDays, currentDeliveryDate, hypotheticalDeliveryDate, affectedCommitmentIds[], commitments[{ id, reference, customerName, title, dueDate, before{status,forecastDate,slackDays,explanation}, after{...,reasonCodes,nextAction}, statusChanged, slackChangeDays, arr? }], worsenedCount, explanation, exposure?{beforeMinor,afterMinor,changeMinor} }` |
+
+- **Slack** = contractual date minus forecast date, in days, from the forecast engine: positive = forecast
+  before the promise, `0` = on the day, negative = late (`-12` = 12 days late). `null` = unknown (never safe).
+- **`arr`, `exposedArr`, `exposure` keys are absent (not null) for non-editors.**
+- **Side effects: none.** Not a commitment, evaluation, audit event, outbox slot, entity property, Jira
+  field, queue message, notification or lifecycle change; the result is not stored. Rovo's `simulate-slip`
+  action (Stage 9) will call `simulateSlip` unchanged.
+- Errors: `VALIDATION_FAILED` with `field` `delayDays` or `deliveryDate`; `FORBIDDEN` outside an issue.

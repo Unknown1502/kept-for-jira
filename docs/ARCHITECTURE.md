@@ -71,3 +71,18 @@ is the only file that imports `@forge/api` for product calls) and three adapters
   index repaired by recompute and the sweep.
 
 Transient 429/503 are retried at most twice (<= 5 s each). Facts are never cached across invocations.
+
+## Jira issue panel (Stage 3)
+
+- **Module:** `jira:issueContext`, key `kept-issue-panel`, label "Kept", title "Customer commitments",
+  `render: native` (UI Kit), resource `issue-panel-ui` -> `src/frontend/issue-panel.tsx`, resolver function
+  `kept-resolver` (shared with the ledger page; no second backend). New issue view only; the old issue
+  view does not render it (documented platform limitation).
+- **Flow:** `IssuePanel` waits for `useProductContext()` (undefined while loading -> spinner, never an empty
+  state) -> `invoke('getIssueContext')` with **no issue id** -> `resolver.ts` `hostIssueFrom(context)` ->
+  `handleApiRequest(..., host)` -> `getIssueContext(deps, caller, host)`.
+- **Issue -> commitments:** `links.commitmentIdsForIssue(host.issueId)` (active links), open lifecycle only
+  (closed ones are counted), at most 25 listed (`commitmentsTruncated`). For each: its own links, fresh Jira
+  facts through the existing `DeliveryFactsProvider`, the stored previous evaluation, then `evaluate()`.
+- **Ranking:** `domain/forecast/slack-ranking.ts` (see ADR 0008). **Simulation:** `application/issue-context.ts`
+  `simulateSlip` + `domain/forecast/simulate-slip.ts`. Refreshes on `JIRA_ISSUE_CHANGED`.

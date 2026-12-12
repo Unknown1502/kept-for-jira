@@ -3,6 +3,14 @@ import type { EvaluationStatus } from '../domain/forecast/forecast.types';
 import type { DateOnly, IsoInstant } from '../domain/shared/dates';
 import type { StoredEvaluation } from './ports';
 
+/**
+ * Short human-readable handle shown beside a commitment (e.g. in the Jira issue panel). Derived
+ * from the id, so it needs no stored column; a sequential number would need a data-model change.
+ */
+export function commitmentReference(id: string): string {
+  return `K-${id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+}
+
 /** Operational fields every Jira user with app access may see. ARR is not among them. */
 export interface CommitmentView {
   readonly id: string;

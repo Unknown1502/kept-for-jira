@@ -144,6 +144,57 @@ describe('manifest.yml contract', () => {
     ]);
   });
 
+  it('declares the issue-context panel: native UI Kit, own resource, the shared resolver', () => {
+    const modules = manifest.modules as unknown as Record<
+      string,
+      {
+        key: string;
+        resource?: string;
+        render?: string;
+        resolver?: { function: string };
+        title?: string;
+        label?: string;
+      }[]
+    >;
+    const panels = modules['jira:issueContext'] ?? [];
+    expect(panels).toHaveLength(1);
+    const panel = panels[0];
+    expect(panel?.key).toBe('kept-issue-panel');
+    expect(panel?.render).toBe('native');
+    expect(panel?.title).toBeTruthy();
+    expect(panel?.label).toBeTruthy();
+    expect(manifest.modules.function.map((f) => f.key)).toContain(panel?.resolver?.function);
+    const resource = manifest.resources?.find((r) => r.key === panel?.resource);
+    expect(resource?.path).toBe('src/frontend/issue-panel.tsx');
+    expect(existsSync(resolve(root, resource?.path ?? 'missing'))).toBe(true);
+    // the ledger page keeps its own entry point
+    expect(manifest.resources?.map((r) => r.key).sort()).toEqual(['issue-panel-ui', 'ledger-ui']);
+  });
+
+  it('module keys are unique across the whole manifest and every resource is used', () => {
+    const keys = Object.values(manifest.modules)
+      .flat()
+      .map((m) => (m as { key: string }).key);
+    expect(new Set(keys).size).toBe(keys.length);
+    const used = new Set(
+      Object.values(manifest.modules)
+        .flat()
+        .map((m) => (m as { resource?: string }).resource)
+        .filter((r): r is string => r !== undefined),
+    );
+    for (const r of manifest.resources ?? [])
+      expect(used.has(r.key), `${r.key} is unused`).toBe(true);
+  });
+
+  it('the resolver defines every function the panel and the ledger call', () => {
+    const api = readFileSync(resolve(root, 'src/application/api.ts'), 'utf8');
+    for (const name of ['getIssueContext', 'simulateSlip', 'whoAmI']) {
+      expect(api).toContain(`${name}:`);
+    }
+    const resolver = readFileSync(resolve(root, 'src/functions/resolver.ts'), 'utf8');
+    expect(resolver).toContain('API_FUNCTIONS');
+  });
+
   it('the daily trigger runs the sweep (which also repairs the audit outbox)', () => {
     expect(
       readFileSync(resolve(root, 'src/functions/scheduled/daily-reconciliation.ts'), 'utf8'),
