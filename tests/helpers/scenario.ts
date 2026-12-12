@@ -62,5 +62,9 @@ export async function activeLinkedCommitment(
   if (!activated.ok) throw new Error(`fixture: ${activated.error.message}`);
   const linked = await linkIssue(world.deps, EDITOR, created.value.id, 'PLAT-12', 'PRIMARY');
   if (!linked.ok) throw new Error(`fixture: ${linked.error.message}`);
-  return { world, commitment: activated.value };
+  // Linking claims the outbox slot and therefore bumps the row version (ADR 0007): hand back the
+  // current row so callers hold the version an editor would see.
+  const current = world.commitments.get(created.value.id);
+  if (current === undefined) throw new Error('fixture: commitment vanished');
+  return { world, commitment: { ...activated.value, rowVersion: current.rowVersion } };
 }

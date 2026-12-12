@@ -65,6 +65,7 @@ export interface FakeWorld {
   >;
   acceptances: Map<string, Acceptance>;
   settings: Map<string, string>;
+  pendingSettingsAudit: AuditEvent | null;
   sentNotifications: OwnerNotification[];
   properties: Map<string, KeptIssueProperty | null>;
   queued: { id: string; reason: string }[];
@@ -83,6 +84,8 @@ export interface FakeWorld {
     /** Simulates the audit-table write failing after the commitment change committed. */
     auditAppendFails: boolean;
     settleFails: boolean;
+    settingsWriteFails: boolean;
+    linkWriteFails: boolean;
     reporterAccountId: string;
     resolvable: Map<string, { issueId: string; issueKey: string } | 'PERMISSION_DENIED'>;
   };
@@ -110,6 +113,7 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
     >(),
     acceptances: new Map<string, Acceptance>(),
     settings: new Map<string, string>(),
+    pendingSettingsAudit: null,
     sentNotifications: [] as OwnerNotification[],
     properties: new Map<string, KeptIssueProperty | null>(),
     queued: [] as { id: string; reason: string }[],
@@ -131,6 +135,8 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
       editorCheckThrows: false,
       auditAppendFails: false,
       settleFails: false,
+      settingsWriteFails: false,
+      linkWriteFails: false,
       reporterAccountId: 'acct-customer-1',
       resolvable: new Map<string, { issueId: string; issueKey: string } | 'PERMISSION_DENIED'>(),
     },
@@ -233,6 +239,7 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
     },
     links: {
       add: (link) => {
+        if (world.behaviour.linkWriteFails) return Promise.reject(new Error('tidb timeout'));
         const k = linkKey(link.commitmentId, link.issueId);
         const existing = world.links.get(k);
         if (existing?.removedAt === null) return Promise.resolve(existing);
@@ -240,6 +247,7 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
         return Promise.resolve(link);
       },
       remove: (c, i, by, at) => {
+        if (world.behaviour.linkWriteFails) return Promise.reject(new Error('tidb timeout'));
         const k = linkKey(c, i);
         const existing = world.links.get(k);
         if (existing?.removedAt !== null) return Promise.resolve(false);
@@ -357,7 +365,18 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
     settings: {
       get: (k) => Promise.resolve(world.settings.get(k) ?? null),
       set: (k, v) => {
+        if (world.behaviour.settingsWriteFails) return Promise.reject(new Error('tidb timeout'));
         world.settings.set(k, v);
+        return Promise.resolve();
+      },
+      claimPendingAudit: (event) => {
+        if (world.pendingSettingsAudit !== null) return Promise.resolve(false);
+        world.pendingSettingsAudit = event;
+        return Promise.resolve(true);
+      },
+      getPendingAudit: () => Promise.resolve(world.pendingSettingsAudit),
+      clearPendingAudit: (auditId) => {
+        if (world.pendingSettingsAudit?.id === auditId) world.pendingSettingsAudit = null;
         return Promise.resolve();
       },
     },

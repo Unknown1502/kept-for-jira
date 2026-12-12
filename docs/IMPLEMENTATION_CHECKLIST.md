@@ -77,7 +77,7 @@ a real Jira site or a rendered UI. The `deep` external audit required by the bla
 | CSV import                                                                        | NOT STARTED                               | deferred                                                                                          |
 | Dependency audit                                                                  | ACCEPTED, TRACKED                         | `npm audit --omit=dev`: 15 transitive (7 moderate, 8 high) via `@forge/react`/`@forge/bridge`     |
 
-Known gaps: link add/remove and settings audits are not outbox-atomic (documented); re-evaluate falls
+Known gaps: ~~link add/remove and settings audits are not outbox-atomic~~ closed in Stage 1 (ADR 0007); re-evaluate falls
 back to read-only preview when queue/property writers are not connected; Jira facts/issue/notifier
 adapters remain honest "not connected" stubs until Slice 3/4.
 
@@ -96,3 +96,13 @@ adapters remain honest "not connected" stubs until Slice 3/4.
 ## Documents not yet written
 
 `FORGE_INSTALL_AND_DEPLOY.md`, `OPERATIONS_RUNBOOK.md`, `DEMO_SCENARIO.md` (depend on slices 2–7).
+
+## Master execution — Stage 1 (2026-12-12)
+
+| Item                                                                       | Status                              | Evidence                                                                          |
+| -------------------------------------------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------- |
+| Link add/remove audits recoverable, no duplicate logical events            | PASS (fakes + SQLite)               | [ADR 0007](adr/0007-redo-log-for-link-and-settings-audits.md); `redo-log.test.ts` |
+| Settings audits recoverable, retry is a no-op, redo allow-listed           | PASS (fakes + SQLite)               | `redo-log.test.ts`, `sql-integration.test.ts`; 6 mutations killed                 |
+| Daily sweep repairs interrupted link and settings changes                  | PASS                                | `redo-log.test.ts`                                                                |
+| Re-evaluation uses the real pipeline (`recomputeCommitment`)               | PASS; Jira reader **not connected** | `reevaluate.ts`; real Jira facts arrive with Stage 2                              |
+| Live Forge SQL semantics of the slot claim (`INSERT IGNORE` affected rows) | **BLOCKED**                         | needs a Forge site                                                                |

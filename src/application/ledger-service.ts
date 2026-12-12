@@ -10,13 +10,13 @@ import type { ExposureSummary } from '../domain/forecast/exposure';
 import type { EvaluationStatus } from '../domain/forecast/forecast.types';
 import { conflict, notFound, validationError } from '../domain/shared/domain-error';
 import { parseDateOnly } from '../domain/shared/dates';
-import { deterministicUuid } from '../domain/shared/ids';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
 import type { Caller, CommitmentFilter, CommitmentLink, Deps, PageRequest, SortKey } from './ports';
 import { loadAuditEntries } from './audit-history';
 import type { AuditEntry } from './audit-history';
-import { appendAudit, isEditor, persistChange, requireEditor } from './support';
+import { isEditor, persistChange, requireEditor, settlePendingFor } from './support';
+import { linkAddedPayload } from './redo-events';
 import { toView } from './views';
 import type { CommitmentView, EditorCommitmentView } from './views';
 
@@ -33,6 +33,13 @@ function asRecord(value: unknown, field: string): Result<Record<string, unknown>
 async function loadCommitment(deps: Deps, id: string): Promise<Result<Commitment>> {
   const found = await deps.commitments.getById(id);
   return found === null ? err(notFound('Commitment')) : ok(found);
+}
+
+const FINALISING = 'A previous change is still being finalised. Try again in a moment.';
+
+/** A link change touches no commitment field, but it must claim the outbox slot, so it bumps the version. */
+function touched(c: Commitment, caller: Caller, at: Commitment['updatedAt']): Commitment {
+  return { ...c, rowVersion: c.rowVersion + 1, updatedAt: at, updatedBy: caller.accountId };
 }
 
 const STALE = 'This commitment was changed by someone else. Reload and try again.';
@@ -235,6 +242,8 @@ export async function linkIssue(
   if (role !== 'PRIMARY' && role !== 'SUPPORTING') {
     return err(validationError('role', 'role must be PRIMARY or SUPPORTING.'));
   }
+  const settled = await settlePendingFor(deps, commitmentId);
+  if (!settled) return err(conflict(FINALISING));
   const commitment = await loadCommitment(deps, commitmentId);
   if (!commitment.ok) return commitment;
   if (
@@ -253,7 +262,16 @@ export async function linkIssue(
         : validationError('issueKey', 'Jira is unavailable; try again.'),
     );
   }
-  const link = await deps.links.add({
+  // Linking what is already linked is a no-op (also the retry of a call whose reply was lost).
+  const already = (await deps.links.listActive(commitmentId)).find(
+    (l) => l.issueId === resolved.issueId,
+  );
+  if (already !== undefined) {
+    return already.role === role
+      ? ok(already)
+      : err(validationError('role', `Already linked as ${already.role}; unlink it first.`));
+  }
+  const link: CommitmentLink = {
     commitmentId,
     issueId: resolved.issueId,
     issueKey: resolved.issueKey,
@@ -262,16 +280,22 @@ export async function linkIssue(
     createdBy: caller.accountId,
     removedAt: null,
     removedBy: null,
+  };
+  const cas = await persistChange(deps, {
+    commitment: touched(commitment.value, caller, link.createdAt),
+    expectedRowVersion: commitment.value.rowVersion,
+    audit: {
+      type: 'LINK_ADDED',
+      actor: caller.accountId,
+      before: null,
+      after: linkAddedPayload(link),
+      correlationId: deps.ids(),
+    },
+    effect: async () => {
+      await deps.links.add(link);
+    },
   });
-  await appendAudit(deps, {
-    id: deterministicUuid(`audit:link-added:${commitmentId}:${link.issueId}:${link.createdAt}`),
-    commitmentId,
-    type: 'LINK_ADDED',
-    actor: caller.accountId,
-    before: null,
-    after: { issueKey: link.issueKey, role: link.role },
-    correlationId: deps.ids(),
-  });
+  if (cas !== 'OK') return err(cas === 'NOT_FOUND' ? notFound('Commitment') : conflict(STALE));
   await requestRecompute(deps, commitmentId, 'link_added');
   return ok(link);
 }
@@ -284,18 +308,29 @@ export async function unlinkIssue(
 ): Promise<Result<null>> {
   const allowed = await requireEditor(deps, caller);
   if (!allowed.ok) return allowed;
+  const settled = await settlePendingFor(deps, commitmentId);
+  if (!settled) return err(conflict(FINALISING));
+  const commitment = await loadCommitment(deps, commitmentId);
+  if (!commitment.ok) return commitment;
   const active = await deps.links.listActive(commitmentId);
   const existing = active.find((l) => l.issueId === issueId);
   if (existing === undefined) return err(notFound('Link'));
-  await deps.links.remove(commitmentId, issueId, caller.accountId, deps.clock.now());
-  await appendAudit(deps, {
-    commitmentId,
-    type: 'LINK_REMOVED',
-    actor: caller.accountId,
-    before: { issueKey: existing.issueKey, role: existing.role },
-    after: null,
-    correlationId: deps.ids(),
+  const removedAt = deps.clock.now();
+  const cas = await persistChange(deps, {
+    commitment: touched(commitment.value, caller, removedAt),
+    expectedRowVersion: commitment.value.rowVersion,
+    audit: {
+      type: 'LINK_REMOVED',
+      actor: caller.accountId,
+      before: { issueId: existing.issueId, issueKey: existing.issueKey, role: existing.role },
+      after: { removedAt, removedBy: caller.accountId },
+      correlationId: deps.ids(),
+    },
+    effect: async () => {
+      await deps.links.remove(commitmentId, issueId, caller.accountId, removedAt);
+    },
   });
+  if (cas !== 'OK') return err(cas === 'NOT_FOUND' ? notFound('Commitment') : conflict(STALE));
   await requestRecompute(deps, commitmentId, 'link_removed');
   return ok(null);
 }

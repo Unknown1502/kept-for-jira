@@ -200,6 +200,14 @@ export interface AcceptanceRepository {
 export interface SettingsRepository {
   get(key: string): Promise<string | null>;
   set(key: string, value: string, actor: string, at: IsoInstant): Promise<void>;
+  /**
+   * The single settings outbox slot (ADR 0007). Claimed with the event BEFORE the settings are
+   * written, so the event is a redo log. False when the slot is already taken.
+   */
+  claimPendingAudit(event: AuditEvent): Promise<boolean>;
+  getPendingAudit(): Promise<AuditEvent | null>;
+  /** Clears the slot only if it still holds `auditId`. */
+  clearPendingAudit(auditId: string): Promise<void>;
 }
 
 /** Reads current Jira facts. Implementations return UNAVAILABLE facts for expected failures. */

@@ -10,12 +10,18 @@ import {
   activateCommitment,
   createCommitment,
   getCommitment,
+  linkIssue,
   listCommitments,
   renegotiateCommitment,
   updateCommitment,
   waiveCommitment,
 } from '../../../../src/application/ledger-service';
 import { seedDemoScenario } from '../../../../src/application/seed';
+import {
+  settlePendingSettings,
+  updateSettings,
+} from '../../../../src/application/settings-service';
+import { flushPendingAudits } from '../../../../src/application/support';
 import { dailySweep } from '../../../../src/application/sweep';
 import {
   SqlAcceptanceRepository,
@@ -183,5 +189,99 @@ describe('ledger use cases on SQL repositories', () => {
       expect(s.sql).not.toContain('24000000');
       expect(s.sql).not.toContain('Quote');
     }
+  });
+});
+
+describe('redo-log audits on SQL (ADR 0007)', () => {
+  it('a link write that fails after the event is stored is redone by the repair: one link row, one event', async () => {
+    const { world, h } = sqlWorld();
+    world.behaviour.resolvable.set('PLAT-12', { issueId: '10001', issueKey: 'PLAT-12' });
+    const created = await createCommitment(world.deps, EDITOR, input);
+    if (!created.ok) throw new Error('fixture');
+    const realLinks = world.deps.links;
+    let failing = true;
+    (world.deps as { links: typeof realLinks }).links = {
+      ...realLinks,
+      add: (l) => (failing ? Promise.reject(new Error('tidb timeout')) : realLinks.add(l)),
+      remove: (c, i, by, at) => realLinks.remove(c, i, by, at),
+      listActive: (c) => realLinks.listActive(c),
+      commitmentIdsForIssue: (i) => realLinks.commitmentIdsForIssue(i),
+    };
+    await expect(
+      linkIssue(world.deps, EDITOR, created.value.id, 'PLAT-12', 'PRIMARY'),
+    ).rejects.toThrow();
+    expect(h.raw('SELECT COUNT(*) AS n FROM commitment_link')[0]).toEqual({ n: 0 });
+    expect(h.raw("SELECT COUNT(*) AS n FROM audit_event WHERE type = 'LINK_ADDED'")[0]).toEqual({
+      n: 0,
+    });
+    expect(
+      h.raw('SELECT COUNT(*) AS n FROM commitment WHERE pending_audit IS NOT NULL')[0],
+    ).toEqual({ n: 1 });
+
+    failing = false;
+    expect(await flushPendingAudits(world.deps)).toEqual({ settled: 1, failed: 0 });
+    expect(await flushPendingAudits(world.deps)).toEqual({ settled: 0, failed: 0 });
+    expect(h.raw('SELECT COUNT(*) AS n FROM commitment_link WHERE removed_at IS NULL')[0]).toEqual({
+      n: 1,
+    });
+    expect(h.raw("SELECT COUNT(*) AS n FROM audit_event WHERE type = 'LINK_ADDED'")[0]).toEqual({
+      n: 1,
+    });
+  });
+
+  it('settings: slot claimed first, redone on repair, audited once, nothing left behind', async () => {
+    const { world, h } = sqlWorld();
+    const realSettings = world.deps.settings;
+    let failing = true;
+    (world.deps as { settings: typeof realSettings }).settings = {
+      ...realSettings,
+      get: (k) => realSettings.get(k),
+      set: (k, v, a, t) =>
+        failing ? Promise.reject(new Error('tidb timeout')) : realSettings.set(k, v, a, t),
+      claimPendingAudit: (e) => realSettings.claimPendingAudit(e),
+      getPendingAudit: () => realSettings.getPendingAudit(),
+      clearPendingAudit: (id) => realSettings.clearPendingAudit(id),
+    };
+    const r = await updateSettings(world.deps, { accountId: 'acct-admin-1' }, { currency: 'EUR' });
+    expect(r.ok).toBe(false);
+    expect(
+      h.raw("SELECT COUNT(*) AS n FROM settings WHERE setting_key = '_pending_audit'")[0],
+    ).toEqual({ n: 1 });
+
+    failing = false;
+    expect(await settlePendingSettings(world.deps)).toBe(true);
+    expect(await settlePendingSettings(world.deps)).toBe(true);
+    expect(
+      h.raw("SELECT setting_value AS v FROM settings WHERE setting_key = 'currency'")[0],
+    ).toEqual({ v: 'EUR' });
+    expect(
+      h.raw("SELECT COUNT(*) AS n FROM audit_event WHERE type = 'SETTINGS_CHANGED'")[0],
+    ).toEqual({ n: 1 });
+    expect(
+      h.raw("SELECT COUNT(*) AS n FROM settings WHERE setting_key = '_pending_audit'")[0],
+    ).toEqual({ n: 0 });
+  });
+
+  it('the settings slot admits one claimant and clears only its own event', async () => {
+    const { world } = sqlWorld();
+    const repo = world.deps.settings;
+    const ev = (id: string) => ({
+      id: id as never,
+      commitmentId: null,
+      type: 'SETTINGS_CHANGED' as const,
+      actor: 'acct-admin-1',
+      at: '2027-01-01T00:00:00.000Z' as never,
+      beforeJson: null,
+      afterJson: '{"changes":{}}',
+      correlationId: 'c',
+    });
+    const a = '11111111-1111-4111-8111-111111111111';
+    const b = '22222222-2222-4222-8222-222222222222';
+    expect(await repo.claimPendingAudit(ev(a))).toBe(true);
+    expect(await repo.claimPendingAudit(ev(b))).toBe(false);
+    await repo.clearPendingAudit(b);
+    expect((await repo.getPendingAudit())?.id).toBe(a);
+    await repo.clearPendingAudit(a);
+    expect(await repo.getPendingAudit()).toBeNull();
   });
 });

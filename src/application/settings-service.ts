@@ -1,10 +1,11 @@
+import { createAuditEvent } from '../domain/audit/audit-event';
 import { isValidTimeZone } from '../domain/shared/dates';
-import { forbidden, validationError } from '../domain/shared/domain-error';
+import { conflict, forbidden, validationError } from '../domain/shared/domain-error';
 import { isValidCurrencyCode } from '../domain/shared/money';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
 import type { Caller, Deps } from './ports';
-import { appendAudit, SETTING_KEYS } from './support';
+import { SETTING_KEYS } from './support';
 
 export const EDITOR_GROUP_KEY = 'editor_group';
 export const TIME_ZONE_KEY = 'time_zone';
@@ -131,17 +132,91 @@ export async function updateSettings(
   }
   if (writes.length === 0) return ok(await readSettings(deps));
 
+  // A retry of a change that already took effect (lost reply, crash after the write) is a no-op.
+  const settledFirst = await settlePendingSettings(deps);
+  if (!settledFirst) return err(conflict(FINALISING));
   const before = await readSettings(deps);
-  const at = deps.clock.now();
-  for (const [key, value] of writes) await deps.settings.set(key, value, caller.accountId, at);
-  const after = await readSettings(deps);
-  await appendAudit(deps, {
+  const current = await Promise.all(writes.map(([key]) => deps.settings.get(key)));
+  const changes = writes.filter(([, value], i) => current[i] !== value);
+  if (changes.length === 0) return ok(before);
+
+  // Write-ahead: the event, carrying exactly what must be written, claims the single outbox slot
+  // first; the settings are written second; the event is copied to the audit table last. A crash
+  // anywhere leaves the event, and `settlePendingSettings` redoes the idempotent writes (ADR 0007).
+  const changeMap = Object.fromEntries(changes);
+  const built = createAuditEvent({
+    id: deps.ids(),
     commitmentId: null,
     type: 'SETTINGS_CHANGED',
     actor: caller.accountId,
+    at: deps.clock.now(),
     before,
-    after,
+    after: { changes: changeMap },
     correlationId: deps.ids(),
   });
-  return ok(after);
+  if (!built.ok) throw built.error;
+  if (!(await deps.settings.claimPendingAudit(built.value))) {
+    return err(conflict(FINALISING));
+  }
+  if (!(await settlePendingSettings(deps))) {
+    deps.logger.error('settings.settle_deferred', {});
+    return err(conflict(FINALISING));
+  }
+  return ok(await readSettings(deps));
+}
+
+const FINALISING = 'A previous settings change is still being finalised. Try again in a moment.';
+
+/**
+ * Completes the settings change held in the outbox slot: redo the writes it names, copy the event
+ * to the audit table, clear the slot. Every step is idempotent. False when it could not finish.
+ */
+export async function settlePendingSettings(deps: Deps): Promise<boolean> {
+  let event;
+  try {
+    event = await deps.settings.getPendingAudit();
+  } catch {
+    deps.logger.error('settings.pending_unreadable', {});
+    return false;
+  }
+  if (event === null) return true;
+  try {
+    const changes = parseChanges(event.afterJson);
+    if (changes === null) throw new Error('unusable pending settings event');
+    for (const [key, value] of changes) await deps.settings.set(key, value, event.actor, event.at);
+    await deps.audit.append(event);
+    await deps.settings.clearPendingAudit(event.id);
+    return true;
+  } catch {
+    deps.logger.error('settings.settle_deferred', {});
+    return false;
+  }
+}
+
+const REDOABLE_KEYS: readonly string[] = [
+  EDITOR_GROUP_KEY,
+  TIME_ZONE_KEY,
+  CURRENCY_KEY,
+  SETTING_KEYS.riskMarginDays,
+  SETTING_KEYS.unplannedWindowDays,
+];
+
+function parseChanges(json: string | null): [string, string][] | null {
+  if (json === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return null;
+  const changes = (parsed as { changes?: unknown }).changes;
+  if (typeof changes !== 'object' || changes === null || Array.isArray(changes)) return null;
+  const out: [string, string][] = [];
+  for (const [key, value] of Object.entries(changes)) {
+    // Only known keys with string values may be redone: the slot never becomes a generic writer.
+    if (!REDOABLE_KEYS.includes(key) || typeof value !== 'string') return null;
+    out.push([key, value]);
+  }
+  return out;
 }

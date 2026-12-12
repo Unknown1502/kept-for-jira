@@ -18,6 +18,12 @@ import { AUDIT_EVENT_TYPES } from '../../domain/audit/audit-event';
 import type { AuditEvent } from '../../domain/audit/audit-event';
 import type { LinkRole } from '../../domain/forecast/forecast.types';
 import type { IsoInstant } from '../../domain/shared/dates';
+import {
+  OUTBOX_ID_PREFIX_LENGTH,
+  outboxIdPrefix,
+  parseAuditEvent,
+  serializeAuditEvent,
+} from './audit-codec';
 import { EVALUATION_STATUSES } from './commitment-repository';
 import { instantToSql, RowReader } from './row-reader';
 import type { SqlExecutor, SqlRow } from './sql-executor';
@@ -454,6 +460,9 @@ export class SqlAcceptanceRepository implements AcceptanceRepository {
 // Settings
 // ---------------------------------------------------------------------------------------------
 
+/** Reserved settings key holding the outbox event of an in-flight settings change (ADR 0007). */
+export const PENDING_AUDIT_KEY = '_pending_audit';
+
 export class SqlSettingsRepository implements SettingsRepository {
   constructor(private readonly db: SqlExecutor) {}
 
@@ -475,6 +484,32 @@ export class SqlSettingsRepository implements SettingsRepository {
        ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value),
          updated_at = VALUES(updated_at), updated_by = VALUES(updated_by)`,
       [key, value, when, actor],
+    );
+  }
+
+  async claimPendingAudit(event: AuditEvent): Promise<boolean> {
+    // INSERT IGNORE on the primary key: exactly one claimant wins, the others see no affected row.
+    const result = await this.db.execute(
+      `INSERT IGNORE INTO settings (setting_key, setting_value, updated_at, updated_by)
+       VALUES (?, ?, ?, ?)`,
+      [PENDING_AUDIT_KEY, serializeAuditEvent(event), instantToSql(event.at), event.actor],
+    );
+    return result.affectedRows > 0;
+  }
+
+  async getPendingAudit(): Promise<AuditEvent | null> {
+    const rows = await this.db.query('SELECT setting_value FROM settings WHERE setting_key = ?', [
+      PENDING_AUDIT_KEY,
+    ]);
+    return rows[0] === undefined
+      ? null
+      : parseAuditEvent(new RowReader('settings', rows[0]).string('setting_value'), 'settings');
+  }
+
+  async clearPendingAudit(auditId: string): Promise<void> {
+    await this.db.execute(
+      `DELETE FROM settings WHERE setting_key = ? AND LEFT(setting_value, ${String(OUTBOX_ID_PREFIX_LENGTH)}) = ?`,
+      [PENDING_AUDIT_KEY, outboxIdPrefix(auditId)],
     );
   }
 }

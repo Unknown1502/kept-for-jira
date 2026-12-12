@@ -10,6 +10,8 @@ import { forbidden } from '../domain/shared/domain-error';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
 import type { CasResult, Caller, Deps } from './ports';
+import { PersistenceError } from './errors';
+import { redoLinkAdded, redoLinkRemoved } from './redo-events';
 
 export const SETTING_KEYS = {
   riskMarginDays: 'risk_margin_days',
@@ -113,12 +115,32 @@ export function toStoredEvaluation(id: string, outcome: EvaluationOutcome): Stor
  */
 async function settleAudit(deps: Deps, commitmentId: string, event: AuditEvent): Promise<boolean> {
   try {
+    await redo(deps, commitmentId, event);
     await deps.audit.append(event);
     await deps.commitments.settlePendingAudit(commitmentId, event.id);
     return true;
   } catch {
     deps.logger.error('audit.settle_deferred', { commitmentId, type: event.type });
     return false;
+  }
+}
+
+/**
+ * Re-applies the effect an outbox event describes before the event is copied (ADR 0007). A link
+ * change writes its event first and its link row second, so a crash between the two leaves the
+ * event as the only record of intent; the effect is idempotent, so redoing it is always safe. An
+ * event that cannot be redone throws, stays pending and is reported by the sweep rather than
+ * being recorded as something that never happened.
+ */
+async function redo(deps: Deps, commitmentId: string, event: AuditEvent): Promise<void> {
+  if (event.type === 'LINK_ADDED') {
+    const link = redoLinkAdded(event);
+    if (link === null) throw new PersistenceError('CORRUPT_ROW', 'Unusable pending link event.');
+    await deps.links.add(link);
+  } else if (event.type === 'LINK_REMOVED') {
+    const removal = redoLinkRemoved(event);
+    if (removal === null) throw new PersistenceError('CORRUPT_ROW', 'Unusable pending link event.');
+    await deps.links.remove(commitmentId, removal.issueId, removal.removedBy, removal.removedAt);
   }
 }
 
@@ -147,6 +169,12 @@ export interface ChangeParams {
   /** `null` inserts a new commitment; otherwise the version the change was computed from. */
   readonly expectedRowVersion: number | null;
   readonly audit: Omit<AuditParams, 'commitmentId' | 'id'>;
+  /**
+   * An idempotent write to ANOTHER table that the audit event describes (link rows). It runs after
+   * the event is committed to the outbox and before the event is copied, so the event is a redo
+   * log: if the effect fails the event stays pending and the next settle completes the effect.
+   */
+  readonly effect?: () => Promise<void>;
 }
 
 /**
@@ -188,6 +216,16 @@ export async function persistChange(deps: Deps, params: ChangeParams): Promise<C
     result = await deps.commitments.update(commitment, params.expectedRowVersion, event);
   }
   if (result === 'AUDIT_PENDING') return 'CONFLICT';
-  if (result === 'OK') await settleAudit(deps, commitment.id, event);
+  if (result !== 'OK') return result;
+  if (params.effect !== undefined) {
+    try {
+      await params.effect();
+    } catch (cause) {
+      // The event is already durable; the next settle redoes the effect (ADR 0007).
+      deps.logger.error('audit.effect_deferred', { commitmentId: commitment.id });
+      throw cause;
+    }
+  }
+  await settleAudit(deps, commitment.id, event);
   return result;
 }

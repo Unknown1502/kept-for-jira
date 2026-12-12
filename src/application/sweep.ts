@@ -1,4 +1,5 @@
 import { recomputeCommitment } from './recompute';
+import { settlePendingSettings } from './settings-service';
 import { flushPendingAudits } from './support';
 import type { Deps } from './ports';
 
@@ -35,6 +36,14 @@ export async function dailySweep(deps: Deps, correlationId: string): Promise<Swe
     // A corrupt outbox row must not stop evaluation; it is reported and counted instead.
     deps.logger.error('sweep.audit_flush_failed', { correlationId });
     flushed = { settled: 0, failed: 1 };
+  }
+
+  // The settings outbox slot is repaired the same way (ADR 0007).
+  try {
+    if (!(await settlePendingSettings(deps))) flushed = { ...flushed, failed: flushed.failed + 1 };
+  } catch {
+    deps.logger.error('sweep.settings_flush_failed', { correlationId });
+    flushed = { ...flushed, failed: flushed.failed + 1 };
   }
 
   for (;;) {

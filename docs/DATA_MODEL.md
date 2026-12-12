@@ -54,3 +54,7 @@ TiDB, the duplicate-key error shape, `affectedRows` semantics (matched vs change
 and query-timeout behaviour at scale (SELECT timeout 5 s → every read is bounded and indexed; `pending_audit IS NOT NULL`
 and the keyset `id` scan are unindexed table scans, acceptable at the expected size and run daily).
 Transactions are **not available** (verified in the docs) - hence the outbox.
+
+## Reserved settings key
+
+`settings.setting_key = '_pending_audit'` is the settings outbox slot ([ADR 0007](adr/0007-redo-log-for-link-and-settings-audits.md)). It is never a user setting, is cleared after settle, and is not returned by any settings read.
