@@ -7,6 +7,7 @@ import type { FakeWorld } from '../../helpers/fakes';
 import { makeWorld } from '../../helpers/fakes';
 import {
   activeLinkedCommitment,
+  ADMIN,
   CUSTOMER,
   deliveredFacts,
   EDITOR,
@@ -191,9 +192,9 @@ describe('customer acceptance: the only road to FULFILLED', () => {
 describe('Seeder v1', () => {
   it('creates five synthetic, active commitments and is repeatable without duplicates', async () => {
     const world = makeWorld();
-    const first = await seedDemoScenario(world.deps, EDITOR, 'acct-owner-1');
+    const first = await seedDemoScenario(world.deps, ADMIN, 'acct-owner-1');
     expect(first.ok && first.value.created).toEqual(['C-101', 'C-104', 'C-102', 'C-103', 'C-105']);
-    const second = await seedDemoScenario(world.deps, EDITOR, 'acct-owner-1');
+    const second = await seedDemoScenario(world.deps, ADMIN, 'acct-owner-1');
     expect(second.ok && second.value.created).toEqual([]);
     expect(second.ok && second.value.alreadyPresent).toHaveLength(5);
     expect(world.commitments.size).toBe(5);
@@ -206,10 +207,13 @@ describe('Seeder v1', () => {
     }
   });
 
-  it('is editor-only', async () => {
+  it('is Jira-administrator-only: editors and viewers are refused and nothing is written', async () => {
     const world = makeWorld();
-    const r = await seedDemoScenario(world.deps, VIEWER, 'acct-owner-1');
-    expect(r.ok).toBe(false);
+    for (const caller of [VIEWER, EDITOR]) {
+      const r = await seedDemoScenario(world.deps, caller, 'acct-owner-1');
+      expect(!r.ok && r.error.code).toBe('FORBIDDEN');
+    }
     expect(world.commitments.size).toBe(0);
+    expect(world.audit).toHaveLength(0);
   });
 });

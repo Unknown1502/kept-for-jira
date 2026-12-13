@@ -39,6 +39,8 @@ describe('settings (Jira administrators only)', () => {
       currency: 'USD',
       riskMarginDays: 10,
       unplannedWindowDays: 60,
+      vendorName: null,
+      demoClockDate: null,
     });
     expect(world.audit.map((a) => a.type)).toEqual(['SETTINGS_CHANGED']);
     expect(world.audit[0]?.commitmentId).toBeNull();

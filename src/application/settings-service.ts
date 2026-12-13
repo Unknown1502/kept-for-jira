@@ -1,12 +1,14 @@
 import { createAuditEvent } from '../domain/audit/audit-event';
 import { isValidTimeZone } from '../domain/shared/dates';
-import { conflict, forbidden, validationError } from '../domain/shared/domain-error';
+import { conflict, validationError } from '../domain/shared/domain-error';
 import { isValidCurrencyCode } from '../domain/shared/money';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
+import { DEMO_CLOCK_KEY, parseDemoDate } from './demo-clock';
 import { CURRENCY_KEY, TIME_ZONE_KEY, toDisplaySettings } from './display-settings';
 import type { Caller, Deps } from './ports';
-import { SETTING_KEYS } from './support';
+import { VENDOR_NAME_KEY } from './presentation/portal-view';
+import { requireAdmin, SETTING_KEYS } from './support';
 
 export {
   CURRENCY_KEY,
@@ -26,6 +28,10 @@ export interface SettingsView {
   readonly currency: string;
   readonly riskMarginDays: number;
   readonly unplannedWindowDays: number;
+  /** Name customers see in the JSM portal; null when not set (they see "Your vendor"). */
+  readonly vendorName: string | null;
+  /** Labelled demo clock (synthetic records only); null when off. */
+  readonly demoClockDate: string | null;
 }
 
 export interface SettingsPatch {
@@ -34,19 +40,11 @@ export interface SettingsPatch {
   readonly currency?: unknown;
   readonly riskMarginDays?: unknown;
   readonly unplannedWindowDays?: unknown;
+  readonly vendorName?: unknown;
+  readonly demoClockDate?: unknown;
 }
 
 const GROUP_RE = /^[\w .@()-]{1,255}$/u;
-
-async function requireAdmin(deps: Deps, caller: Caller): Promise<Result<null>> {
-  let admin = false;
-  try {
-    admin = await deps.authorizer.isJiraAdmin(caller.accountId);
-  } catch {
-    deps.logger.error('authz.admin_check_failed', {});
-  }
-  return admin ? ok(null) : err(forbidden('Only Jira administrators can change settings.'));
-}
 
 function intIn(value: unknown, min: number, max: number): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
@@ -54,14 +52,22 @@ function intIn(value: unknown, min: number, max: number): number | null {
     : null;
 }
 
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) if (value.charCodeAt(i) < 32) return true;
+  return false;
+}
+
 async function readSettings(deps: Deps): Promise<SettingsView> {
-  const [group, zone, currency, margin, window] = await Promise.all([
+  const [group, zone, currency, margin, window, vendor, demo] = await Promise.all([
     deps.settings.get(EDITOR_GROUP_KEY),
     deps.settings.get(TIME_ZONE_KEY),
     deps.settings.get(CURRENCY_KEY),
     deps.settings.get(SETTING_KEYS.riskMarginDays),
     deps.settings.get(SETTING_KEYS.unplannedWindowDays),
+    deps.settings.get(VENDOR_NAME_KEY),
+    deps.settings.get(DEMO_CLOCK_KEY),
   ]);
+  const demoDate = parseDemoDate(demo);
   const m = margin === null ? NaN : Number(margin);
   const w = window === null ? NaN : Number(window);
   return {
@@ -69,6 +75,8 @@ async function readSettings(deps: Deps): Promise<SettingsView> {
     ...toDisplaySettings(zone, currency),
     riskMarginDays: Number.isInteger(m) ? m : 7,
     unplannedWindowDays: Number.isInteger(w) ? w : 90,
+    vendorName: vendor === null || vendor.trim() === '' ? null : vendor,
+    demoClockDate: demoDate.ok ? demoDate.value : null,
   };
 }
 
@@ -125,6 +133,18 @@ export async function updateSettings(
     const n = intIn(p.unplannedWindowDays, 0, 730);
     if (n === null) return err(validationError('unplannedWindowDays', 'Use a whole number 0-730.'));
     writes.push([SETTING_KEYS.unplannedWindowDays, String(n)]);
+  }
+  if (p.vendorName !== undefined) {
+    const v = typeof p.vendorName === 'string' ? p.vendorName.trim() : null;
+    if (v === null || v.length > 100 || hasControlCharacter(v)) {
+      return err(validationError('vendorName', 'Use at most 100 characters, or leave it blank.'));
+    }
+    writes.push([VENDOR_NAME_KEY, v]);
+  }
+  if (p.demoClockDate !== undefined) {
+    const d = parseDemoDate(p.demoClockDate);
+    if (!d.ok) return err(d.error);
+    writes.push([DEMO_CLOCK_KEY, d.value ?? '']);
   }
   if (writes.length === 0) return ok(await readSettings(deps));
 
@@ -195,6 +215,8 @@ const REDOABLE_KEYS: readonly string[] = [
   CURRENCY_KEY,
   SETTING_KEYS.riskMarginDays,
   SETTING_KEYS.unplannedWindowDays,
+  VENDOR_NAME_KEY,
+  DEMO_CLOCK_KEY,
 ];
 
 function parseChanges(json: string | null): [string, string][] | null {

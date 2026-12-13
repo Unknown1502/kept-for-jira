@@ -19,6 +19,7 @@ import type { DateOnly } from '../domain/shared/dates';
 import { validationError } from '../domain/shared/domain-error';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
+import { demoSuffix, evaluationDay, readDemoClock } from './demo-clock';
 import type { Caller, CommitmentLink, Deps } from './ports';
 import { getDisplaySettings } from './display-settings';
 import { isEditor, loadForecastConfig } from './support';
@@ -105,6 +106,8 @@ interface Loaded {
   readonly facts: DeliveryFacts;
   readonly previousStatus: EvaluationStatus;
   readonly previousForecast: DateOnly | null;
+  /** The day this commitment is evaluated against (the demo date for synthetic records only). */
+  readonly day: DateOnly;
 }
 
 interface Affected {
@@ -112,6 +115,7 @@ interface Affected {
   readonly closedCount: number;
   readonly truncated: boolean;
   readonly config: ForecastConfig;
+  readonly demo: DateOnly | null;
 }
 
 async function readFacts(deps: Deps, links: readonly CommitmentLink[]): Promise<DeliveryFacts> {
@@ -136,7 +140,7 @@ async function loadAffected(deps: Deps, host: HostIssue): Promise<Affected> {
   );
   const open = all.filter((c) => isOpenLifecycleState(c.lifecycleState));
   const shown = open.slice(0, MAX_COMMITMENTS_PER_ISSUE);
-  const config = await loadForecastConfig(deps);
+  const [config, demo] = await Promise.all([loadForecastConfig(deps), readDemoClock(deps)]);
   const loaded = await Promise.all(
     shown.map(async (commitment): Promise<Loaded> => {
       const links = await deps.links.listActive(commitment.id);
@@ -150,6 +154,7 @@ async function loadAffected(deps: Deps, host: HostIssue): Promise<Affected> {
         facts,
         previousStatus: latest?.status ?? 'UNKNOWN',
         previousForecast: latest?.forecastDate ?? null,
+        day: evaluationDay(deps, commitment, demo),
       };
     }),
   );
@@ -158,6 +163,7 @@ async function loadAffected(deps: Deps, host: HostIssue): Promise<Affected> {
     closedCount: all.length - open.length,
     truncated: open.length > shown.length,
     config,
+    demo,
   };
 }
 
@@ -171,7 +177,7 @@ function evaluateWith(
   return evaluate({
     commitment: l.commitment,
     facts,
-    clock: { today: deps.clock.today(), now: deps.clock.now() },
+    clock: { today: l.day, now: deps.clock.now() },
     config,
     previousStatus,
     previousForecastDate: l.previousForecast,
@@ -276,7 +282,7 @@ export async function getIssueContext(
           forecastDate: o.newStatus === 'UNKNOWN' ? null : o.forecastDate,
           previousForecastDate: null,
           deliveredOn: o.newStatus === 'DELIVERED' ? o.forecastDate : null,
-          today: deps.clock.today(),
+          today: l.day,
           thresholdDate: null,
         };
         const mini = miniDelta(input);
@@ -287,7 +293,7 @@ export async function getIssueContext(
             status: o.newStatus,
             slackDays: o.slackDays,
             dueDate: l.commitment.dueDate,
-            today: deps.clock.today(),
+            today: l.day,
             riskMarginDays: affected.config.riskMarginDays,
           }),
           mini,
@@ -315,7 +321,11 @@ export async function getIssueContext(
       ranked.length === 0
         ? `No active customer commitment depends on ${host.issueKey}.`
         : `${count(ranked.length, 'active customer commitment')} ${ranked.length === 1 ? 'depends' : 'depend'} on ${host.issueKey}${names.length > 1 ? `: ${names.slice(0, -1).join(', ')} and ${names.at(-1) ?? ''}` : ''}.${ranked.length > 1 ? ' Ranked by slack, worst first.' : ''}`,
-    evaluated: `Evaluated ${formatDate(deps.clock.today())}${deps.demo === true ? ' · demo clock' : ''}`,
+    evaluated: `Evaluated ${formatDate(deps.clock.today())}${demoSuffix(
+      deps.clock.today(),
+      affected.demo,
+      affected.loaded.some((l) => l.commitment.isSynthetic),
+    )}`,
     issueKey: host.issueKey,
     commitments: ranked,
     ranking: 'LEAST_SLACK_FIRST',
@@ -482,7 +492,7 @@ export async function simulateSlip(
         ? `${l.commitment.customerName}: no forecast to move.`
         : a.slackDays !== null && a.slackDays < 0
           ? `${l.commitment.customerName}: forecast ${delay === 0 ? '' : 'would be '}${formatDate(a.forecastDate)}, ${String(-a.slackDays)} days after the ${dueLabel} contract date. ${delay === 0 ? '' : 'Would be '}${word}.${a.newStatus === 'AT_RISK' ? ' It becomes Breached only if the date passes undelivered.' : ''}`
-          : `${l.commitment.customerName}: forecast ${formatDate(a.forecastDate)}, ${slackText({ status: a.newStatus, slackDays: a.slackDays, dueDate: l.commitment.dueDate, today: deps.clock.today(), riskMarginDays: affected.config.riskMarginDays }).words}.`;
+          : `${l.commitment.customerName}: forecast ${formatDate(a.forecastDate)}, ${slackText({ status: a.newStatus, slackDays: a.slackDays, dueDate: l.commitment.dueDate, today: l.day, riskMarginDays: affected.config.riskMarginDays }).words}.`;
     const base: SimulatedCommitment = {
       summary: summaryLine,
       id: l.commitment.id,

@@ -27,6 +27,8 @@ export const AUDIT_EVENT_TYPES = [
   'RISK_STATUS_CHANGED',
   'IMPORT_COMMITTED',
   'SETTINGS_CHANGED',
+  /** A synthetic demo record was removed by an administrator's demo reset (ADR 0011). */
+  'DEMO_RECORD_REMOVED',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

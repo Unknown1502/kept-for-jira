@@ -56,7 +56,7 @@ export async function getPortalAcceptance(
   ]);
   const delivered = deliveredOn(loaded);
   return ok({
-    vendor: vendor ?? 'Your vendor',
+    vendor: vendor === null || vendor.trim() === '' ? 'Your vendor' : vendor,
     promise: commitment.title,
     contractDate: formatDate(commitment.dueDate),
     deliveredOn: delivered === null ? null : formatDate(delivered),

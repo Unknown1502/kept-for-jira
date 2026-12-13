@@ -5,11 +5,15 @@ import { ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
 import type { Caller, Deps } from './ports';
 import { reserveThrough } from './references';
-import { persistChange, requireEditor } from './support';
+import { persistChange, requireAdmin } from './support';
 
 /** Synthetic scenario "Northwind Analytics" (research PDF, section 15). All names are fictional. */
+export const DEMO_VENDOR_NAME = 'Northwind Analytics';
+
 interface SeedRow {
   readonly ref: string;
+  /** The Jira epic the promise is linked to (PRIMARY), or null: C-103 has no planned work. */
+  readonly issueKey: string | null;
   readonly customerName: string;
   readonly title: string;
   readonly dueDate: string;
@@ -21,6 +25,7 @@ interface SeedRow {
 export const DEMO_ROWS: readonly SeedRow[] = [
   {
     ref: 'C-101',
+    issueKey: 'PLAT-12',
     customerName: 'Acme Health',
     title: 'Scheduled PDF reports',
     dueDate: '2027-01-31',
@@ -29,6 +34,7 @@ export const DEMO_ROWS: readonly SeedRow[] = [
   },
   {
     ref: 'C-104',
+    issueKey: 'PLAT-12',
     customerName: 'Globex Logistics',
     title: 'Scheduled PDF reports',
     dueDate: '2027-03-15',
@@ -37,6 +43,7 @@ export const DEMO_ROWS: readonly SeedRow[] = [
   },
   {
     ref: 'C-102',
+    issueKey: 'PLAT-20',
     customerName: 'Globex Logistics',
     title: 'Bulk CSV import of shipment manifests',
     dueDate: '2027-02-15',
@@ -45,6 +52,7 @@ export const DEMO_ROWS: readonly SeedRow[] = [
   },
   {
     ref: 'C-103',
+    issueKey: null,
     customerName: 'Initech',
     title: 'Multi-currency invoicing',
     dueDate: '2027-03-01',
@@ -53,6 +61,7 @@ export const DEMO_ROWS: readonly SeedRow[] = [
   },
   {
     ref: 'C-105',
+    issueKey: 'PLAT-31',
     customerName: 'Umbrella Retail',
     title: 'Custom report branding',
     dueDate: '2026-12-10',
@@ -61,15 +70,30 @@ export const DEMO_ROWS: readonly SeedRow[] = [
   },
 ];
 
+/**
+ * The id of a seeded row. Deterministic (so a repeated or interrupted load finds what it created)
+ * and namespaced by a reset GENERATION: a reset moves to the next generation, so a reload never
+ * reuses an id whose append-only history (audit, evaluations, notification claims) is retained.
+ * Generation 0 keeps the original v1 ids.
+ */
+export function demoCommitmentId(ref: string, generation = 0): string {
+  return deterministicUuid(
+    generation === 0
+      ? `kept-demo-seed:v1:${ref}`
+      : `kept-demo-seed:v1:g${String(generation)}:${ref}`,
+  );
+}
+
 export interface SeedSummary {
   readonly created: readonly string[];
   readonly alreadyPresent: readonly string[];
 }
 
 /**
- * Seeder v1: creates the synthetic ledger rows (flagged `isSynthetic`, so they stay out of real
- * exposure analytics) with deterministic ids, so running it twice creates nothing new. It does not
- * touch Jira: linking to real issues needs a provisioned site (see docs/DEMO_SCENARIO.md).
+ * Creates the synthetic ledger rows with two server-controlled ownership markers: the
+ * `isSynthetic` flag (no API lets a client set it) and a deterministic seed id. Running it twice
+ * creates nothing new. Administrators only. It does not touch Jira; `loadDemoData` links the rows
+ * (demo-environment.ts, docs/DEMO_SCENARIO.md).
  */
 export async function seedDemoScenario(
   deps: Deps,
@@ -77,15 +101,22 @@ export async function seedDemoScenario(
   ownerAccountId: string,
   /** Optional per-reference owners (the source names an owner only for some promises). */
   owners: Readonly<Record<string, string>> = {},
+  generation = 0,
 ): Promise<Result<SeedSummary>> {
-  const allowed = await requireEditor(deps, caller);
+  const allowed = await requireAdmin(
+    deps,
+    caller,
+    'Only Jira administrators can load or reset demo data.',
+  );
   if (!allowed.ok) return allowed;
 
   const created: string[] = [];
   const alreadyPresent: string[] = [];
   for (const row of DEMO_ROWS) {
-    const id = deterministicUuid(`kept-demo-seed:v1:${row.ref}`);
+    const id = demoCommitmentId(row.ref, generation);
     if ((await deps.commitments.getById(id)) !== null) {
+      // Recovery of an interrupted load: the counter step may not have run.
+      await reserveThrough(deps, row.ref, caller.accountId);
       alreadyPresent.push(row.ref);
       continue;
     }

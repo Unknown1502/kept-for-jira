@@ -103,6 +103,13 @@ export interface CommitmentRepository {
   list(filter: CommitmentFilter, page: PageRequest): Promise<Page<Commitment>>;
   /** Keyset pagination over open commitments for the daily sweep. */
   listOpen(afterId: string | null, limit: number): Promise<readonly Commitment[]>;
+  /** Every commitment (genuine or synthetic) holding this C-### reference. */
+  listByReference(reference: string): Promise<readonly Commitment[]>;
+  /**
+   * Deletes the row only if it is flagged synthetic (the statement itself checks the flag, so a
+   * genuine commitment can never be removed through it). True when a row was deleted.
+   */
+  deleteSynthetic(id: string): Promise<boolean>;
 }
 
 export interface LinkRepository {
@@ -457,10 +464,11 @@ export interface Deps {
   readonly propertySync: PropertySyncQueue;
   readonly eventResolver: EventResolver;
   /**
-   * Demo installations (the local preview and a seeded demo site) label the clock and simulated
-   * Jira events as such. Never set in a production installation.
+   * Set only by the local test/preview harness, whose Jira events are simulated, so the UI labels
+   * them as such. Never set by the composition root. (The demo CLOCK is a stored setting that
+   * applies to synthetic records only; see demo-clock.ts.)
    */
-  readonly demo?: boolean;
+  readonly simulatedJira?: boolean;
 }
 
 /** Identity comes from the Forge invocation context, never from a request payload. */

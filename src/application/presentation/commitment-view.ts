@@ -12,6 +12,7 @@ import { notFound } from '../../domain/shared/domain-error';
 import { err, ok } from '../../domain/shared/result';
 import type { Result } from '../../domain/shared/result';
 import type { Caller, Deps, StoredEvaluation } from '../ports';
+import { demoSuffix, evaluationDay, onDemoClock, readDemoClock } from '../demo-clock';
 import { getDisplaySettings } from '../display-settings';
 import { isEditor, loadForecastConfig } from '../support';
 import { commitmentReference } from '../views';
@@ -598,14 +599,17 @@ export async function getCommitmentView(
 ): Promise<Result<CommitmentViewModel>> {
   const commitment = await deps.commitments.getById(id);
   if (commitment === null) return err(notFound('Commitment'));
-  const [editor, display, config, l] = await Promise.all([
+  const [editor, display, config, l, demo] = await Promise.all([
     isEditor(deps, caller),
     getDisplaySettings(deps),
     loadForecastConfig(deps),
     loadOne(deps, commitment),
+    readDemoClock(deps),
   ]);
   const c = commitment;
-  const today = deps.clock.today();
+  // Synthetic records are read against the demo date; genuine records always against today.
+  const today = evaluationDay(deps, c, demo);
+  const demoOn = onDemoClock(c, demo);
   const tz = display.timeZone;
   const status = l.latest?.status ?? 'UNKNOWN';
   const active = c.lifecycleState === 'ACTIVE';
@@ -626,7 +630,7 @@ export async function getCommitmentView(
   const evaluatedOn =
     l.latest === null
       ? null
-      : `${formatDate(dayOf(l.latest.computedAt, tz))}${deps.demo === true ? ' · demo clock' : ''}`;
+      : `${formatDate(dayOf(l.latest.computedAt, tz))}${demoSuffix(dayOf(l.latest.computedAt, tz), demo, demoOn)}`;
   const primaryKey =
     l.links.find((x) => x.role === 'PRIMARY')?.issueKey ?? l.links[0]?.issueKey ?? null;
 
@@ -668,7 +672,7 @@ export async function getCommitmentView(
       status: os,
       slackDays: ol.latest?.slackDays ?? null,
       dueDate: other.dueDate,
-      today,
+      today: evaluationDay(deps, other, demo),
       riskMarginDays: config.riskMarginDays,
     });
     related.push({
@@ -702,7 +706,7 @@ export async function getCommitmentView(
       evaluated:
         evaluatedOn === null
           ? null
-          : `${evaluatedOn}${deps.demo === true ? ' · after simulated events' : ''}`,
+          : `${evaluatedOn}${deps.simulatedJira === true ? ' · after simulated events' : ''}`,
     },
     sentence: showDelta
       ? deltaSentence({ ...input, fulfilledOn })
@@ -714,12 +718,7 @@ export async function getCommitmentView(
       delta === null
         ? null
         : labelLayouts(
-            fullDeltaLabels(
-              input,
-              delta,
-              threshold?.label ?? null,
-              deps.demo === true ? ' (demo clock)' : '',
-            ),
+            fullDeltaLabels(input, delta, threshold?.label ?? null, demoOn ? ' (demo clock)' : ''),
           ),
     metrics: {
       slack,
@@ -757,15 +756,7 @@ export async function getCommitmentView(
     nextStep: nextStep(l, primaryKey, config.riskMarginDays),
     evidence: evidence.rows,
     evidenceNote: evidence.note,
-    timeline: buildTimeline(
-      events,
-      l.history,
-      tz,
-      deps.demo === true,
-      config.riskMarginDays,
-      c.dueDate,
-      today,
-    ),
+    timeline: buildTimeline(events, l.history, tz, demoOn, config.riskMarginDays, c.dueDate, today),
     lifecycleTracker: tracker(c.lifecycleState),
     acceptanceText:
       acceptance === 'Accepted'

@@ -11,6 +11,8 @@ import type { FakeWorld } from './fakes';
 
 export const EDITOR = { accountId: 'acct-editor-1' } as const;
 export const VIEWER = { accountId: 'acct-viewer-1' } as const;
+/** A Jira administrator (not an editor): the only role that may load or reset demo data. */
+export const ADMIN = { accountId: 'acct-admin-1' } as const;
 export const CUSTOMER = { accountId: 'acct-customer-1' } as const;
 
 export const DUE = '2027-01-31';

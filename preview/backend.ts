@@ -5,12 +5,9 @@
  */
 import { handleApiRequest } from '../src/application/api';
 import { ingestJiraEvent, processQueueMessage } from '../src/application/event-pipeline';
-import { linkIssue } from '../src/application/ledger-service';
-import { recomputeCommitment } from '../src/application/recompute';
-import { seedDemoScenario } from '../src/application/seed';
+import { loadDemoData } from '../src/application/demo-environment';
 import type { CommitmentLink } from '../src/application/ports';
 import type { LinkedIssueFact } from '../src/domain/forecast/forecast.types';
-import { deterministicUuid } from '../src/domain/shared/ids';
 import { facts, issue, version } from '../tests/helpers/builders';
 import { makeWorld } from '../tests/helpers/fakes';
 import type { FakeWorld } from '../tests/helpers/fakes';
@@ -43,6 +40,7 @@ export const currentBackend = (): Backend => {
 
 export async function createBackend(): Promise<Backend> {
   const world = makeWorld();
+  (world.deps as { simulatedJira?: boolean }).simulatedJira = true;
   world.editors.add(ACCOUNT.admin);
   for (const [key, id] of [
     ['PLAT-12', '10001'],
@@ -74,26 +72,13 @@ export async function createBackend(): Promise<Backend> {
       ),
   };
 
-  const editor = { accountId: ACCOUNT.editor };
-  await seedDemoScenario(world.deps, editor, 'acct-owner-1');
-  const id = (ref: string): string => deterministicUuid(`kept-demo-seed:v1:${ref}`);
-  // Link the demo promises to the work they depend on (C-103 deliberately has none).
-  for (const [ref, key] of [
-    ['C-101', 'PLAT-12'],
-    ['C-104', 'PLAT-12'],
-    ['C-102', 'PLAT-20'],
-    ['C-105', 'PLAT-31'],
-  ] as const) {
-    const r = await linkIssue(world.deps, editor, id(ref), key, 'PRIMARY');
-    if (!r.ok) throw new Error(`preview seed: ${r.error.message}`);
-  }
-  for (const ref of ['C-101', 'C-104', 'C-102', 'C-103', 'C-105']) {
-    await recomputeCommitment(world.deps, {
-      commitmentId: id(ref),
-      trigger: 'preview',
-      correlationId: 'seed',
-    });
-  }
+  // The same admin-only load an administrator runs from Settings > Demo environment.
+  const loaded = await loadDemoData(
+    world.deps,
+    { accountId: ACCOUNT.admin },
+    { ownerAccountId: 'acct-owner-1' },
+  );
+  if (!loaded.ok) throw new Error(`preview seed: ${loaded.error.message}`);
   world.sentNotifications.length = 0;
 
   const b: Backend = {

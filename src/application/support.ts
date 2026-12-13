@@ -34,6 +34,24 @@ export async function requireEditor(deps: Deps, caller: Caller): Promise<Result<
     : err(forbidden('Only Commitment Editors can perform this action.'));
 }
 
+/**
+ * Jira "Administer Jira" permission, asked of Jira for the platform-supplied caller. Fails closed:
+ * an error checking it means "not an administrator". Never derived from anything the client sends.
+ */
+export async function requireAdmin(
+  deps: Deps,
+  caller: Caller,
+  message = 'Only Jira administrators can change settings.',
+): Promise<Result<null>> {
+  let admin = false;
+  try {
+    admin = await deps.authorizer.isJiraAdmin(caller.accountId);
+  } catch {
+    deps.logger.error('authz.admin_check_failed', {});
+  }
+  return admin ? ok(null) : err(forbidden(message));
+}
+
 function intSetting(raw: string | null, fallback: number, min: number, max: number): number {
   if (raw === null) return fallback;
   const n = Number(raw);

@@ -14,10 +14,18 @@ import type { ReactNode } from 'react';
 
 import type { SettingsView as Settings } from '../application/settings-service';
 import { callApi } from './api';
+import { DemoEnvironment } from './DemoEnvironment';
 import { ErrorBanner, eventText, Loading, PageHeader } from './parts';
 import type { TextEvent } from './parts';
 
-export function SettingsView({ onBack }: { onBack: () => void }): ReactNode {
+export function SettingsView({
+  onBack,
+  onDemoChanged,
+}: {
+  onBack: () => void;
+  /** Lets the app refresh its demo clock banner after a demo action. */
+  onDemoChanged: () => void;
+}): ReactNode {
   const [current, setCurrent] = useState<Settings | null>(null);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
@@ -34,6 +42,7 @@ export function SettingsView({ onBack }: { onBack: () => void }): ReactNode {
         currency: r.data.currency,
         riskMarginDays: String(r.data.riskMarginDays),
         unplannedWindowDays: String(r.data.unplannedWindowDays),
+        vendorName: r.data.vendorName ?? '',
       });
     } else setError(r.error);
   }, []);
@@ -54,6 +63,7 @@ export function SettingsView({ onBack }: { onBack: () => void }): ReactNode {
       currency: form['currency'] ?? '',
       riskMarginDays: Number(form['riskMarginDays']),
       unplannedWindowDays: Number(form['unplannedWindowDays']),
+      vendorName: form['vendorName'] ?? '',
     };
     const r = await callApi<Settings>('updateSettings', { settings });
     if (r.ok) {
@@ -122,11 +132,17 @@ export function SettingsView({ onBack }: { onBack: () => void }): ReactNode {
         'Unplanned window (days)',
         'A commitment with no linked work due within this many days is Unplanned.',
       )}
+      {field(
+        'vendorName',
+        'Vendor name',
+        'Shown to customers in the service portal. Leave blank to show "Your vendor".',
+      )}
       <ButtonGroup>
         <Button appearance="primary" onClick={() => void save()}>
           Save settings
         </Button>
       </ButtonGroup>
+      <DemoEnvironment onChanged={onDemoChanged} />
     </Stack>
   );
 }

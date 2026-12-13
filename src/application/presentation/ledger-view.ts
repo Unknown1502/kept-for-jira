@@ -2,6 +2,13 @@ import { daysBetween } from '../../domain/shared/dates';
 import type { DateOnly } from '../../domain/shared/dates';
 import { ok } from '../../domain/shared/result';
 import type { Result } from '../../domain/shared/result';
+import {
+  DEMO_CLOCK_LABEL,
+  demoSuffix,
+  evaluationDay,
+  onDemoClock,
+  readDemoClock,
+} from '../demo-clock';
 import { getDisplaySettings } from '../display-settings';
 import type { Caller, Deps } from '../ports';
 import { isEditor, loadForecastConfig } from '../support';
@@ -91,6 +98,8 @@ export interface LedgerView {
   readonly customers: readonly string[];
   readonly axis: Axis;
   readonly todayLabel: string;
+  /** Present only while synthetic rows are evaluated on the labelled demo clock. */
+  readonly demoClock: { readonly label: string; readonly date: string } | null;
   readonly rows: readonly LedgerRow[];
   readonly matching: number;
   readonly page: number;
@@ -312,29 +321,35 @@ export async function getLedgerView(
   rawQuery: unknown,
 ): Promise<Result<LedgerView>> {
   const query = parseLedgerQuery(rawQuery);
-  const [editor, display, config, portfolio] = await Promise.all([
+  const [editor, display, config, portfolio, demo] = await Promise.all([
     isEditor(deps, caller),
     getDisplaySettings(deps),
     loadForecastConfig(deps),
     loadPortfolio(deps),
+    readDemoClock(deps),
   ]);
-  const today = deps.clock.today();
   const tz = display.timeZone;
   const items = portfolio.items;
   const byId = new Map<string, Loaded>(items.map((l) => [l.commitment.id, l]));
+  // Each row is read against its own evaluation day: genuine rows the real day, synthetic rows
+  // the demo date. The shared axis uses the demo date only when every row is on the demo clock.
+  const dayFor = (l: Loaded): DateOnly => evaluationDay(deps, l.commitment, demo);
+  const onDemo = items.filter((l) => onDemoClock(l.commitment, demo)).length;
+  const today =
+    onDemo > 0 && onDemo === items.length ? dayFor(items[0] as Loaded) : deps.clock.today();
 
   const dates: DateOnly[] = [];
   for (const l of items) {
     if (l.commitment.lifecycleState === 'DRAFT' || l.commitment.lifecycleState === 'WAIVED')
       continue;
-    const input = deltaInputOf(l, today);
+    const input = deltaInputOf(l, dayFor(l));
     dates.push(input.dueDate);
     if (input.forecastDate !== null) dates.push(input.forecastDate);
     if (input.deliveredOn !== null) dates.push(input.deliveredOn);
   }
   const axis = ledgerAxis(dates.length === 0 ? [today] : dates, today);
   const all = items.map((l) =>
-    buildRow(l, today, axis, editor, display.currency, tz, config.riskMarginDays),
+    buildRow(l, dayFor(l), axis, editor, display.currency, tz, config.riskMarginDays),
   );
 
   const counts = Object.fromEntries(BUCKET_ORDER.map((b) => [b, 0])) as Record<
@@ -366,7 +381,7 @@ export async function getLedgerView(
     }
   }
   const upcoming = items
-    .filter((l) => l.commitment.lifecycleState === 'ACTIVE' && l.commitment.dueDate >= today)
+    .filter((l) => l.commitment.lifecycleState === 'ACTIVE' && l.commitment.dueDate >= dayFor(l))
     .sort((a, b) => a.commitment.dueDate.localeCompare(b.commitment.dueDate))[0];
   const evaluatedAt = items
     .map((l) => l.latest?.computedAt)
@@ -445,12 +460,14 @@ export async function getLedgerView(
       evaluated:
         evaluatedAt === undefined
           ? null
-          : `${formatDate(dayOf(evaluatedAt, tz))}${deps.demo === true ? ' · demo clock' : ''}`,
+          : `${formatDate(dayOf(evaluatedAt, tz))}${demoSuffix(dayOf(evaluatedAt, tz), demo, onDemo > 0)}`,
     },
     chips,
     customers: [...new Set(all.map((r) => r.customerName))].sort((a, b) => a.localeCompare(b)),
     axis,
-    todayLabel: `Today ${formatShortDate(today)}${deps.demo === true ? ', demo clock' : ''}`,
+    todayLabel: `Today ${formatShortDate(today)}${onDemo > 0 && today === demo ? ', demo clock' : ''}`,
+    demoClock:
+      onDemo > 0 && demo !== null ? { label: DEMO_CLOCK_LABEL, date: formatDate(demo) } : null,
     rows: sorted.slice((page - 1) * LEDGER_PAGE_SIZE, page * LEDGER_PAGE_SIZE),
     matching: sorted.length,
     page,

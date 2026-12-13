@@ -19,6 +19,11 @@ export function StatusLozenge({ status }: { status: string }): ReactNode {
   return <Lozenge appearance={s.appearance}>{s.label}</Lozenge>;
 }
 
+/** Marks a synthetic record created by the demo seeder (server-set flag, never client-chosen). */
+export function DemoScenarioTag(): ReactNode {
+  return <Lozenge appearance="new">Demo scenario</Lozenge>;
+}
+
 export function LifecycleLozenge({ state }: { state: string }): ReactNode {
   return <Lozenge appearance="default">{lifecycleLabel(state)}</Lozenge>;
 }

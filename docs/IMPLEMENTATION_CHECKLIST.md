@@ -46,7 +46,7 @@ adapter, resolver, UI or JSM adapter exists yet**, so every "integration" below 
 | Delivery detection → one JSM acceptance request per delivery cycle                        | PASS (logic) / **BLOCKED** (JSM)                              | needs JSM project, request type, customer account               |
 | Customer confirm / report-gap with caller-identity check                                  | PASS (logic) / **BLOCKED** (portal)                           | `acceptance.test.ts` (12); portal module unverified             |
 | Derived `kept-commitments` property value                                                 | PASS (logic) / **BLOCKED** (Jira write)                       | needs site; JQL indexing unverified                             |
-| Seeder v1 (ledger rows, synthetic flag, repeatable)                                       | PASS (logic) / NOT STARTED (Jira side)                        | creates no Jira projects/issues/versions; reset not implemented |
+| Seeder v1 (ledger rows, synthetic flag, repeatable)                                       | PASS (logic) / NOT STARTED (Jira side)                        | creates no Jira projects/issues/versions; reset: see P0-3 below |
 | Six section-15 scenarios                                                                  | PASS (logic) / **BLOCKED** (on-site)                          | [ACCEPTANCE_SCENARIOS.md](ACCEPTANCE_SCENARIOS.md)              |
 | Forge SQL repositories                                                                    | PASS (SQLite harness) / **BLOCKED** (live)                    | see Slice 2 section                                             |
 | Jira adapters: facts, directory/search, entity property                                   | PASS (fake gateway, mocked `@forge/api`) / **BLOCKED** (live) | Stage 2 section below                                           |
@@ -68,7 +68,7 @@ a real Jira site or a rendered UI. The `deep` external audit required by the bla
 | Optimistic concurrency + atomic commitment/audit via outbox (no SQL transactions) | PASS (SQLite harness)                     | [ADR 0006](adr/0006-audit-outbox-no-transactions.md); `audit-outbox.test.ts` (13); mutations      |
 | Migration v008 (`pending_audit`) on TiDB                                          | **BLOCKED**                               | needs live Forge SQL; `ADD COLUMN IF NOT EXISTS` support unverified                               |
 | Use cases: create/read/list/update/activate/waive/renegotiate/audit/re-evaluate   | PASS (logic + SQL)                        | `api.ts`, `reevaluate.ts`, `audit-history.ts`; `settings-and-reevaluate.test.ts` (20)             |
-| Archive / delete                                                                  | PASS (by design)                          | domain has no archive state; deactivation = WAIVED with mandatory reason; rows never deleted      |
+| Archive / delete                                                                  | PASS (by design)                          | domain has no archive state; deactivation = WAIVED; genuine rows never deleted (ADR 0011)         |
 | Server-side authz: editors, admin, ARR omitted from non-editors, fail closed      | PASS (logic, mocked Jira API)             | `tests/security/authorization.test.ts` (43), `jira-authorizer.test.ts` (5)                        |
 | Live Jira group / `mypermissions` calls via `asUser`                              | **BLOCKED**                               | needs a site; response shapes taken from docs, not observed                                       |
 | Resolver + manifest wiring (`jira:globalPage`, scopes)                            | PASS (manifest contract) / **BLOCKED**    | `manifest.test.ts`; `forge lint` needs `forge register` + `forge login`; Node 22.17.1 < Forge CLI |
@@ -91,12 +91,12 @@ adapters remain honest "not connected" stubs until Slice 3/4.
 | 4 Event-driven recomputation, notifications, entity property       | IN PROGRESS (logic done)                                |
 | 5 JQL index and optional workflow guard                            | NOT STARTED (needs real site)                           |
 | 6 JSM acceptance loop                                              | IN PROGRESS (logic done)                                |
-| 7 Admin, health, demo seeder, runbook                              | NOT STARTED                                             |
+| 7 Admin, health, demo seeder, runbook                              | IN PROGRESS (demo load/reset/clock done offline, P0-3)  |
 | 8 Rovo / MCP (`app.rovo` metadata due 2027-01-05)                  | NOT STARTED                                             |
 
 ## Documents not yet written
 
-`FORGE_INSTALL_AND_DEPLOY.md`, `OPERATIONS_RUNBOOK.md`, `DEMO_SCENARIO.md` (depend on slices 2–7).
+`FORGE_INSTALL_AND_DEPLOY.md`, `OPERATIONS_RUNBOOK.md` (depend on slices 2–7). `DEMO_SCENARIO.md` written in P0-3.
 
 ## Master execution — Stage 1 (2026-12-12)
 
@@ -162,3 +162,28 @@ adapters remain honest "not connected" stubs until Slice 3/4.
 | "Update pending / last evaluated" in the UI                                                      | NOT DONE                                                         | no UI change in Stage 4; manual re-evaluate still exists  |
 | 5-minute drain trigger for faster recovery                                                       | NOT DONE                                                         | owner decision (ADR 0009 item 12)                         |
 | `created:issue` / issue-link events                                                              | NOT SUBSCRIBED                                                   | documented in ADR 0009                                    |
+
+## P0-3 — Demo scenario, seeder, safe reset and demo clock (2026-12-13)
+
+`npm run verify` exit 0: 60 files / 1174 tests. `npm run test:coverage` exit 0. Offline only: fakes,
+the SQLite harness and the local preview. Nothing has run on a Jira site or on Forge SQL (TiDB).
+Design: [ADR 0011](adr/0011-demo-environment-clock-and-safe-reset.md); runbook: [DEMO_SCENARIO.md](DEMO_SCENARIO.md).
+
+| Item                                                                                       | Status                                         | Evidence / prerequisite                                                       |
+| ------------------------------------------------------------------------------------------ | ---------------------------------------------- | ----------------------------------------------------------------------------- |
+| Admin-only Load demo data: 5 synthetic rows, owners, vendor, links, properties, evaluation | PASS (fakes + SQLite)                          | `demo-environment.test.ts`, `sql-integration.test.ts`                         |
+| Idempotent load (x3 = 5 rows, no duplicate links/properties/audit), partial recovery       | PASS                                           | `demo-environment.test.ts`                                                    |
+| Refuses beside genuine records holding C-101..C-105; nothing written                       | PASS                                           | `demo-environment.test.ts`, `security/demo-environment.test.ts`               |
+| Honest readiness: Jira artifacts missing / property sync pending / setup incomplete        | PASS (fakes) / **BLOCKED** (live Jira)         | epics resolved as the admin; versions are not checked by Kept                 |
+| Reset: confirmation, synthetic-only (two markers + guarded SQL), shared issues preserved   | PASS (fakes + SQLite)                          | `demo-environment.test.ts`, SQLite `deleteSynthetic`                          |
+| Reset: partial failure + retry, repeated reset, reset then reload (fresh ids, no history)  | PASS                                           | generation counter; deterministic `DEMO_RECORD_REMOVED` ids                   |
+| Load/reset serialised (lease lock), stale lock expiry                                      | PASS (fakes)                                   | concurrent load+reset test                                                    |
+| Demo clock: synthetic only, real timestamps, validation, persistence, banner, labels       | PASS                                           | `demo-clock.test.ts` (oracle holds with the real clock on Feb 20, 2027)       |
+| No global time manipulation                                                                | PASS                                           | identity check on `Date.now`/`Date`; static scan of `src/`                    |
+| Security: non-admin refused, identity from context, markers unforgeable, ARR, no totals    | PASS (mocked Jira identity) / **BLOCKED** live | `tests/security/demo-environment.test.ts`                                     |
+| Settings UI: Demo environment section, confirmation modal, states, Demo scenario tag       | PASS (types, lint, view-model, local preview)  | rendered only in the local look-alike preview; real UI Kit **BLOCKED**        |
+| Nine-step oracle after seeding through the admin load                                      | PASS                                           | `demo-oracle.test.ts` (engine-computed, nothing hard-coded)                   |
+| Mutation check of the new safety rules                                                     | PASS: 19/19 killed                             | local script `mutate3.mjs` / `mutate3b.mjs` (not committed)                   |
+| Migrations                                                                                 | NONE NEEDED                                    | existing `is_synthetic` + deterministic ids; v001-v013 unchanged              |
+| Offline manifest validation (placeholder app id)                                           | PASS                                           | `@forge/manifest` `validate()` success, 0 errors; manifest unchanged          |
+| Live load/reset on a site, property write as app, Jira demo artifacts                      | **BLOCKED**                                    | Node ≥22.23.4 for the Forge CLI, `forge login`, a Jira + JSM development site |

@@ -69,3 +69,29 @@ Transactions are **not available** (verified in the docs) - hence the outbox.
 
 A test pins the SHA-256 of v001-v008 so a shipped migration cannot be edited. `event_inbox` rows are
 purged 14 days after completion. Notification key unchanged: (commitment, from, to, site day).
+
+## P0-3 demo environment (no migration)
+
+[ADR 0011](adr/0011-demo-environment-clock-and-safe-reset.md). No table or column was added; shipped
+migrations are unchanged.
+
+- **New repository reads and deletes on `commitment`.**
+  - `listByReference(reference)`: an indexed-size read, at most 200 rows.
+  - `deleteSynthetic(id)`: `DELETE FROM commitment WHERE id = ? AND is_synthetic = 1 AND pending_audit IS NULL`.
+    This is the **only** DELETE on `commitment`. A genuine row, or one with an unsettled audit, can never
+    match.
+- **Genuine commitments are still never deleted.** Waiving stays the way to stop tracking one.
+- **New audit type `DEMO_RECORD_REMOVED`.** One event per removed demo row, with a deterministic id. It
+  fits `audit_event.type VARCHAR(40)`. There is still no UPDATE or DELETE on `audit_event`.
+- **New user settings,** changed only through `updateSettings`, audited, and redoable from the settings
+  outbox:
+  - `vendor_name`: the name customers see in the portal. Blank means "Your vendor".
+  - `demo_clock_date`: a date between 2000-01-01 and 2100-12-31. Blank means off.
+- **New reserved settings keys,** never user settings and never returned by `getSettings`:
+  - `_demo_generation`: the seed-id generation, advanced by compare-and-set after a complete reset.
+  - `_demo_lock`: the load/reset lease, `<op>|<expiry>`.
+  - `_demo_last_operation`: JSON `{kind, at, outcome, summary}`, holding counts only and no commercial
+    data.
+  - `_demo_vendor_set`: `'1'` while the seeder owns the vendor name.
+- **Rows left in append-only tables.** Evaluations, notification claims and acceptance rows of removed
+  demo rows stay. They are unreachable, because a reload uses new ids.

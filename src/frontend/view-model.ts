@@ -58,6 +58,7 @@ const AUDIT_LABELS: Readonly<Record<string, string>> = {
   RISK_STATUS_CHANGED: 'Status changed',
   IMPORT_COMMITTED: 'Imported',
   SETTINGS_CHANGED: 'Settings changed',
+  DEMO_RECORD_REMOVED: 'Demo record removed',
 };
 
 export function auditLabel(type: string): string {
@@ -273,4 +274,74 @@ export function errorMessage(error: { code: string; message: string }): string {
     default:
       return error.message;
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Settings > Demo environment (admins only; the server decides everything shown here)
+// ---------------------------------------------------------------------------------------------
+
+export interface DemoStatusShape {
+  readonly state: 'NOT_LOADED' | 'LOADED' | 'PARTIAL' | 'BLOCKED';
+  readonly present: readonly string[];
+  readonly missing: readonly string[];
+  readonly blockedBy: readonly string[];
+  readonly demoClock: {
+    readonly active: boolean;
+    readonly date: string | null;
+    readonly dateLabel: string | null;
+  };
+  readonly readiness: {
+    readonly jira: 'CONFIGURED' | 'MISSING' | 'UNAVAILABLE';
+    readonly missingIssues: readonly string[];
+    readonly propertySyncPending: readonly string[];
+  };
+  readonly lastOperation: {
+    readonly kind: 'LOAD' | 'RESET';
+    readonly atLabel: string;
+    readonly outcome: string;
+    readonly summary: string;
+  } | null;
+}
+
+const DEMO_TOTAL = 5;
+
+export function demoStatusText(s: DemoStatusShape): string {
+  switch (s.state) {
+    case 'NOT_LOADED':
+      return 'Not loaded';
+    case 'LOADED':
+      return `Demo data loaded (${String(s.present.length)} of ${String(DEMO_TOTAL)} synthetic commitments)`;
+    case 'PARTIAL':
+      return `Demo setup incomplete (${String(s.present.length)} of ${String(DEMO_TOTAL)} synthetic commitments; missing ${s.missing.join(', ')})`;
+    case 'BLOCKED':
+      return `Blocked: ${s.blockedBy.join(', ')} already belong to records the demo seeder did not create`;
+  }
+}
+
+export function jiraReadinessText(r: DemoStatusShape['readiness']): string {
+  if (r.jira === 'CONFIGURED') return 'Jira artifacts configured (PLAT-12, PLAT-20, PLAT-31 found)';
+  if (r.jira === 'MISSING') return `Jira artifacts missing: ${r.missingIssues.join(', ')}`;
+  return 'Jira artifacts not checked: Jira did not respond';
+}
+
+export function demoClockText(c: DemoStatusShape['demoClock']): string {
+  return c.active && c.dateLabel !== null ? `Active: ${c.dateLabel}` : 'Inactive';
+}
+
+/** Success only when every check passed; anything partial is a warning, never green. */
+export function demoOutcomeAppearance(outcome: string): 'success' | 'warning' {
+  return outcome === 'LOADED' ||
+    outcome === 'ALREADY_LOADED' ||
+    outcome === 'RESET' ||
+    outcome === 'NOTHING_TO_RESET'
+    ? 'success'
+    : 'warning';
+}
+
+export function demoErrorText(error: { code: string; message: string }): string {
+  return error.code === 'FORBIDDEN'
+    ? 'Only Jira administrators can load or reset demo data.'
+    : error.code === 'INTERNAL'
+      ? 'Something went wrong. Please try again.'
+      : error.message;
 }

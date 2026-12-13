@@ -95,3 +95,36 @@ runtime dependencies are exactly the Forge packages the platform requires (`@for
   abandoned (`INVALID_OWNER`) and audited.
 - Loop safety: Kept writes only the `kept-commitments` property and comments, none of which are relevant
   fields; self-generated events with no relevant change are dropped.
+
+## Demo environment (P0-3)
+
+[ADR 0011](adr/0011-demo-environment-clock-and-safe-reset.md), [DEMO_SCENARIO.md](DEMO_SCENARIO.md).
+
+- **Administrators only, fail closed.** `getDemoStatus`, `loadDemoData` and `resetDemoData` call
+  `requireAdmin` first. `seedDemoScenario` checks again.
+  - Editors, viewers, anonymous or malformed callers, and a Jira error are all refused.
+  - A refused call writes nothing: no row, setting, lock or audit event.
+  - Identity fields in the payload are ignored (`tests/security/demo-environment.test.ts`).
+- **The client cannot forge "synthetic".**
+  - `createCommitment` and the CSV import always store `is_synthetic = 0`. Tested with forged
+    `isSynthetic`, `reference` and `id` fields.
+  - The load ignores owners, ids and generations sent in the payload.
+  - Reset takes no list of records: it decides from both server-side markers, never from names or titles.
+- **Reset cannot delete genuine data.**
+  - The SQL delete repeats `is_synthetic = 1` and requires an empty audit outbox.
+  - The load refuses to run beside records it did not create.
+  - Reset needs `{ confirm: true }` and a confirmation dialog.
+  - Each removal is audited, with the real time and the administrator as actor.
+- **Confidentiality is unchanged for demo rows.**
+  - Viewers get no ARR for synthetic rows.
+  - No response totals ARR.
+  - Demo status and results carry references and counts only: no customer names and no amounts.
+  - Tested on `listCommitments`, `getLedgerView`, `getRiskQueue` and `getDemoStatus`.
+- **No global time manipulation.**
+  - The demo clock is a setting that only `is_synthetic` rows use. Genuine records and all event
+    timestamps use real time.
+  - A static test fails the build if production code assigns `Date.now`, `globalThis.Date` or
+    `Date.prototype`.
+  - The banner "DEMO CLOCK — SYNTHETIC DATA ONLY" is shown to every user while the clock is on.
+- **Not verified live:** the "Administer Jira" answer on a real site, and Forge SQL `DELETE` affected-row
+  counts on TiDB.

@@ -21,7 +21,7 @@ import { deterministicUuid } from '../../src/domain/shared/ids';
 import { facts, issue, version } from '../helpers/builders';
 import { makeWorld } from '../helpers/fakes';
 import type { FakeWorld } from '../helpers/fakes';
-import { CUSTOMER, deliveredFacts, EDITOR, VIEWER } from '../helpers/scenario';
+import { ADMIN, CUSTOMER, deliveredFacts, EDITOR, VIEWER } from '../helpers/scenario';
 
 const seedId = (ref: string) => deterministicUuid(`kept-demo-seed:v1:${ref}`);
 
@@ -38,7 +38,7 @@ async function recompute(world: FakeWorld, id: string, trigger = 'test') {
 describe('S1 Unplanned promise: no linked work, due within 90 days', () => {
   it('is flagged UNPLANNED and the owner is nudged exactly once', async () => {
     const world = makeWorld();
-    await seedDemoScenario(world.deps, EDITOR, 'acct-owner-1');
+    await seedDemoScenario(world.deps, ADMIN, 'acct-owner-1');
     world.behaviour.facts = () => facts([], { fetchedAt: world.clock.now() });
     const id = seedId('C-103'); // Initech, due 2027-03-01 (79 days from 2026-12-12)
 
@@ -228,7 +228,7 @@ describe('S5 Duplicate events', () => {
 describe('S6 Restricted ARR', () => {
   it('a viewer outside the editors group sees status and dates; ARR is absent from the payload', async () => {
     const world = makeWorld();
-    await seedDemoScenario(world.deps, EDITOR, 'acct-owner-1');
+    await seedDemoScenario(world.deps, ADMIN, 'acct-owner-1');
     const asViewer = await listCommitments(world.deps, VIEWER, {});
     const asEditor = await listCommitments(world.deps, EDITOR, {});
     if (!asViewer.ok || !asEditor.ok) throw new Error('list failed');

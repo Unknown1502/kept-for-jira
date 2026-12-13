@@ -257,6 +257,30 @@ export async function linkIssue(
 ): Promise<Result<CommitmentLink>> {
   const allowed = await requireEditor(deps, caller);
   if (!allowed.ok) return allowed;
+  const added = await addLink(deps, caller, commitmentId, issueKey, role);
+  if (!added.ok) return added;
+  if (added.value.created) await requestRecompute(deps, commitmentId, 'link_added');
+  return ok(added.value.link);
+}
+
+export interface AddedLink {
+  readonly link: CommitmentLink;
+  /** False when the issue was already linked with that role (a no-op). */
+  readonly created: boolean;
+}
+
+/**
+ * Links an issue after the CALLER'S authorization has been checked by the entry point (editors via
+ * `linkIssue`, administrators via the demo loader). The issue is still resolved as the caller, so
+ * Jira's own permissions decide what may be linked. Not exposed through the API.
+ */
+export async function addLink(
+  deps: Deps,
+  caller: Caller,
+  commitmentId: string,
+  issueKey: unknown,
+  role: unknown,
+): Promise<Result<AddedLink>> {
   if (typeof issueKey !== 'string' || !ISSUE_KEY_RE.test(issueKey)) {
     return err(validationError('issueKey', 'issueKey must look like PROJ-123.'));
   }
@@ -289,7 +313,7 @@ export async function linkIssue(
   );
   if (already !== undefined) {
     return already.role === role
-      ? ok(already)
+      ? ok({ link: already, created: false })
       : err(validationError('role', `Already linked as ${already.role}; unlink it first.`));
   }
   const link: CommitmentLink = {
@@ -318,8 +342,7 @@ export async function linkIssue(
   });
   if (cas !== 'OK') return err(cas === 'NOT_FOUND' ? notFound('Commitment') : conflict(STALE));
   await syncIssueProperty(deps, link.issueId);
-  await requestRecompute(deps, commitmentId, 'link_added');
-  return ok(link);
+  return ok({ link, created: true });
 }
 
 /** Editors pick work to link by searching Jira as themselves; Jira decides what they may see. */

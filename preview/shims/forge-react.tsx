@@ -302,6 +302,7 @@ const MESSAGE: Record<string, [string, string]> = {
   warning: ['#fff7d6', '#e2b203'],
   error: ['#ffeceb', '#c9372c'],
   confirmation: ['#dcfff1', '#22a06b'],
+  success: ['#dcfff1', '#22a06b'],
   discovery: ['#f8eefe', '#a54fd1'],
   information: ['#e9f2ff', '#1d7afc'],
 };

@@ -303,4 +303,21 @@ export class SqlCommitmentRepository implements CommitmentRepository {
     );
     return rows.map(rowToCommitment);
   }
+
+  async listByReference(reference: string): Promise<readonly Commitment[]> {
+    const rows = await this.db.query(
+      `SELECT ${COLUMNS} FROM commitment WHERE reference = ? ORDER BY id ASC LIMIT ${String(MAX_LIMIT)}`,
+      [reference],
+    );
+    return rows.map(rowToCommitment);
+  }
+
+  async deleteSynthetic(id: string): Promise<boolean> {
+    // The flag is part of the statement: a genuine row is never matched, whatever the caller did.
+    const result = await this.db.execute(
+      'DELETE FROM commitment WHERE id = ? AND is_synthetic = 1 AND pending_audit IS NULL',
+      [id],
+    );
+    return result.affectedRows > 0;
+  }
 }

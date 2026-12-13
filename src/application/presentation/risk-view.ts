@@ -1,6 +1,8 @@
 import { daysBetween } from '../../domain/shared/dates';
+import type { DateOnly } from '../../domain/shared/dates';
 import { ok } from '../../domain/shared/result';
 import type { Result } from '../../domain/shared/result';
+import { evaluationDay, readDemoClock } from '../demo-clock';
 import { getDisplaySettings } from '../display-settings';
 import type { Caller, Deps } from '../ports';
 import { isEditor, loadForecastConfig } from '../support';
@@ -141,13 +143,14 @@ function actionFor(status: RiskGroupStatus, l: Loaded): RiskItem['action'] {
  * next action. Recorded ARR is listed per commitment for editors; there is no exposure total.
  */
 export async function getRiskQueue(deps: Deps, caller: Caller): Promise<Result<RiskQueueView>> {
-  const [editor, display, config, portfolio] = await Promise.all([
+  const [editor, display, config, portfolio, demo] = await Promise.all([
     isEditor(deps, caller),
     getDisplaySettings(deps),
     loadForecastConfig(deps),
     loadPortfolio(deps),
+    readDemoClock(deps),
   ]);
-  const today = deps.clock.today();
+  const dayFor = (l: Loaded): DateOnly => evaluationDay(deps, l.commitment, demo);
   const active = portfolio.items.filter((l) => l.commitment.lifecycleState === 'ACTIVE');
 
   const groups: RiskGroup[] = groupsFor(config.riskMarginDays, config.unplannedWindowDays).map(
@@ -166,7 +169,7 @@ export async function getRiskQueue(deps: Deps, caller: Caller): Promise<Result<R
         empty: g.empty,
         items: members.map((l): RiskItem => {
           const c = l.commitment;
-          const input = deltaInputOf(l, today);
+          const input = deltaInputOf(l, dayFor(l));
           const mini = miniDelta(input);
           const forecast = l.latest?.forecastDate ?? null;
           return {
@@ -187,7 +190,7 @@ export async function getRiskQueue(deps: Deps, caller: Caller): Promise<Result<R
               status: g.status,
               slackDays: l.latest?.slackDays ?? null,
               dueDate: c.dueDate,
-              today,
+              today: dayFor(l),
               riskMarginDays: config.riskMarginDays,
             }),
             arr: arrCell(c, editor, display.currency),
@@ -235,7 +238,7 @@ export async function getRiskQueue(deps: Deps, caller: Caller): Promise<Result<R
         status: l.latest?.status ?? 'UNKNOWN',
         slackDays: l.latest?.slackDays ?? null,
         dueDate: l.commitment.dueDate,
-        today,
+        today: dayFor(l),
         riskMarginDays: config.riskMarginDays,
       });
       return {
@@ -249,7 +252,7 @@ export async function getRiskQueue(deps: Deps, caller: Caller): Promise<Result<R
 
   const upcoming = active
     .filter((l) => {
-      const d = daysBetween(today, l.commitment.dueDate);
+      const d = daysBetween(dayFor(l), l.commitment.dueDate);
       return d >= 0 && d <= 90;
     })
     .sort((a, b) => a.commitment.dueDate.localeCompare(b.commitment.dueDate))
@@ -257,7 +260,7 @@ export async function getRiskQueue(deps: Deps, caller: Caller): Promise<Result<R
       reference: commitmentReference(l.commitment.id, l.commitment.reference),
       customerName: l.commitment.customerName,
       date: formatDate(l.commitment.dueDate),
-      relative: relativeDays(l.commitment.dueDate, today),
+      relative: relativeDays(l.commitment.dueDate, dayFor(l)),
       risk: riskDisplay(l.latest?.status ?? 'UNKNOWN'),
     }));
 

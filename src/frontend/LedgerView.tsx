@@ -4,7 +4,14 @@ import type { ReactNode } from 'react';
 
 import type { LedgerPage, LedgerPreset } from '../application/ledger-service';
 import { callApi } from './api';
-import { ErrorBanner, LifecycleLozenge, Loading, PageHeader, StatusLozenge } from './parts';
+import {
+  DemoScenarioTag,
+  ErrorBanner,
+  LifecycleLozenge,
+  Loading,
+  PageHeader,
+  StatusLozenge,
+} from './parts';
 import { formatArr } from './view-model';
 
 const PAGE_SIZE = 25;
@@ -65,7 +72,17 @@ export function LedgerView({ isEditor, currency, onOpen, onCreate }: Props): Rea
   const rows = (page?.items ?? []).map((c) => ({
     key: c.id,
     cells: [
-      { key: 'customer', content: <Text>{c.customerName}</Text> },
+      {
+        key: 'customer',
+        content: c.isSynthetic ? (
+          <Inline space="space.050" alignBlock="center">
+            <Text>{c.customerName}</Text>
+            <DemoScenarioTag />
+          </Inline>
+        ) : (
+          <Text>{c.customerName}</Text>
+        ),
+      },
       { key: 'title', content: <Text>{c.title}</Text> },
       { key: 'due', content: <Text>{c.dueDate}</Text> },
       { key: 'forecast', content: <Text>{c.forecastDate ?? 'No forecast'}</Text> },

@@ -6,15 +6,14 @@
  * accounts the UI shows as "Not in source"; C-102 has no ARR; request keys are never displayed.
  */
 import { ingestJiraEvent, processQueueMessage } from '../../src/application/event-pipeline';
-import { linkIssue } from '../../src/application/ledger-service';
+import { loadDemoData } from '../../src/application/demo-environment';
+import type { DemoLoadResult } from '../../src/application/demo-environment';
 import type { CommitmentLink } from '../../src/application/ports';
-import { VENDOR_NAME_KEY } from '../../src/application/presentation/portal-view';
 import { recomputeCommitment } from '../../src/application/recompute';
-import { seedDemoScenario } from '../../src/application/seed';
+import { demoCommitmentId } from '../../src/application/seed';
 import { checkTransition } from '../../src/application/workflow-guard';
 import type { TransitionCheck } from '../../src/application/workflow-guard';
 import type { LinkedIssueFact } from '../../src/domain/forecast/forecast.types';
-import { deterministicUuid } from '../../src/domain/shared/ids';
 import { dateOnly, facts, issue, unavailableIssue, version } from './builders';
 import { makeClock, makeWorld } from './fakes';
 import type { FakeWorld } from './fakes';
@@ -40,7 +39,8 @@ export const DEMO_ACCOUNT_LABELS: Readonly<Record<string, string>> = {
   [DEMO.ownerNotInSource]: 'Not in source',
 };
 
-export const REF_ID = (ref: string): string => deterministicUuid(`kept-demo-seed:v1:${ref}`);
+/** Seed id of a demo row in generation 0 (a fresh install that has never been reset). */
+export const REF_ID = (ref: string): string => demoCommitmentId(ref, 0);
 
 const VERSION_42 = '20042';
 const VERSION_43 = '20043';
@@ -53,6 +53,8 @@ export interface DemoJira {
 export interface DemoWorld {
   readonly world: FakeWorld;
   readonly jira: DemoJira;
+  /** What the administrator's Load demo data returned. */
+  readonly loaded: DemoLoadResult;
   /** The last simulated-event message, for the live region. */
   log: string[];
 }
@@ -61,9 +63,17 @@ function plat12(release: string): LinkedIssueFact {
   return issue({ issueId: '10001', issueKey: 'PLAT-12', fixVersions: [version('4.2', release)] });
 }
 
-export async function createDemoWorld(): Promise<DemoWorld> {
-  const world = makeWorld({ clock: makeClock(DEMO_DAY, '09:00:00') });
-  (world.deps as { demo?: boolean }).demo = true;
+export interface DemoWorldOptions {
+  /**
+   * The REAL calendar day of the fake clock. Defaults to the demo date; isolation tests move it
+   * away to prove synthetic rows follow the demo clock and nothing else does.
+   */
+  readonly realDay?: string;
+}
+
+export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<DemoWorld> {
+  const world = makeWorld({ clock: makeClock(options.realDay ?? DEMO_DAY, '09:00:00') });
+  (world.deps as { simulatedJira?: boolean }).simulatedJira = true;
   world.editors.clear();
   world.editors.add(DEMO.editor);
   world.editors.add(DEMO.admin);
@@ -116,36 +126,18 @@ export async function createDemoWorld(): Promise<DemoWorld> {
     },
   };
 
-  const editor = { accountId: DEMO.editor };
-  await world.deps.settings.set(
-    VENDOR_NAME_KEY,
-    'Northwind Analytics',
-    DEMO.admin,
-    world.clock.now(),
+  // The administrator's Load demo data (Settings > Demo environment), with the owners the source
+  // names (C-101: the Acme CSM); the others are "Not in source".
+  const loaded = await loadDemoData(
+    world.deps,
+    { accountId: DEMO.admin },
+    { ownerAccountId: DEMO.ownerNotInSource, owners: { 'C-101': DEMO.acmeCsm } },
   );
-  const seeded = await seedDemoScenario(world.deps, editor, DEMO.ownerNotInSource, {
-    'C-101': DEMO.acmeCsm,
-  });
-  if (!seeded.ok) throw new Error(seeded.error.message);
-  for (const [ref, key] of [
-    ['C-101', 'PLAT-12'],
-    ['C-104', 'PLAT-12'],
-    ['C-102', 'PLAT-20'],
-    ['C-105', 'PLAT-31'],
-  ] as const) {
-    const r = await linkIssue(world.deps, editor, REF_ID(ref), key, 'PRIMARY');
-    if (!r.ok) throw new Error(`demo seed: ${r.error.message}`);
-  }
-  for (const ref of ['C-101', 'C-102', 'C-103', 'C-104', 'C-105']) {
-    await recomputeCommitment(world.deps, {
-      commitmentId: REF_ID(ref),
-      trigger: 'seed',
-      correlationId: 'demo-seed',
-    });
-  }
+  if (!loaded.ok) throw new Error(`demo seed: ${loaded.error.message}`);
+  if (loaded.value.outcome !== 'LOADED') throw new Error(loaded.value.messages.join('; '));
   world.sentNotifications.length = 0;
   world.queued.length = 0;
-  return { world, jira, log: [] };
+  return { world, jira, loaded: loaded.value, log: [] };
 }
 
 async function runEvent(

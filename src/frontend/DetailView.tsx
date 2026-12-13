@@ -25,6 +25,7 @@ import type { ReevaluationResult } from '../application/reevaluate';
 import type { EditorCommitmentView } from '../application/views';
 import { callApi } from './api';
 import {
+  DemoScenarioTag,
   ErrorBanner,
   eventText,
   LifecycleLozenge,
@@ -179,6 +180,7 @@ export function DetailView({ id, isEditor, currency, onBack, onEdit }: Props): R
       <Stack space="space.100">
         <Row label="Customer">
           <Text>{c.customerName}</Text>
+          {c.isSynthetic ? <DemoScenarioTag /> : null}
         </Row>
         <Row label="Status">
           <StatusLozenge status={c.riskStatus} />

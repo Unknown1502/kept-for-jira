@@ -1,4 +1,4 @@
-import { Button, ButtonGroup, Inline, Stack } from '@forge/react';
+import { Button, ButtonGroup, Inline, SectionMessage, Stack, Text } from '@forge/react';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -15,6 +15,8 @@ interface Me {
   readonly isAdmin: boolean;
   readonly currency: string;
   readonly timeZone: string;
+  /** Set while the labelled demo clock is on (synthetic records only). */
+  readonly demoClock: { readonly label: string; readonly date: string } | null;
 }
 
 type Screen =
@@ -53,6 +55,14 @@ export function App(): ReactNode {
 
   return (
     <Stack space="space.200">
+      {me.demoClock !== null ? (
+        <SectionMessage appearance="discovery" title={me.demoClock.label}>
+          <Text>
+            Synthetic demo records are evaluated as of {me.demoClock.date}. Real records use
+            today&apos;s date.
+          </Text>
+        </SectionMessage>
+      ) : null}
       {me.isAdmin && screen.name === 'ledger' ? (
         <Inline spread="space-between">
           <ButtonGroup>
@@ -111,7 +121,9 @@ export function App(): ReactNode {
           }}
         />
       ) : null}
-      {screen.name === 'settings' ? <SettingsView onBack={toLedger} /> : null}
+      {screen.name === 'settings' ? (
+        <SettingsView onBack={toLedger} onDemoChanged={() => void load()} />
+      ) : null}
     </Stack>
   );
 }

@@ -104,6 +104,8 @@ export interface FakeWorld {
     auditAppendFails: boolean;
     settleFails: boolean;
     settingsWriteFails: boolean;
+    /** Simulates the synthetic-row delete failing (demo reset partial failure). */
+    deleteFails: boolean;
     linkWriteFails: boolean;
     searchFails: boolean;
     reporterAccountId: string;
@@ -159,6 +161,7 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
       auditAppendFails: false,
       settleFails: false,
       settingsWriteFails: false,
+      deleteFails: false,
       linkWriteFails: false,
       searchFails: false,
       reporterAccountId: 'acct-customer-1',
@@ -260,6 +263,20 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
             .sort((a, b) => a.id.localeCompare(b.id))
             .slice(0, limit),
         ),
+      listByReference: (reference) =>
+        Promise.resolve(
+          [...world.commitments.values()]
+            .filter((c) => c.reference === reference)
+            .sort((a, b) => a.id.localeCompare(b.id)),
+        ),
+      deleteSynthetic: (id) => {
+        // Mirrors the SQL: the synthetic flag and an empty outbox are part of the delete condition.
+        if (world.behaviour.deleteFails) return Promise.reject(new Error('tidb timeout'));
+        const c = world.commitments.get(id);
+        if (c?.isSynthetic !== true || world.pendingAudit.has(id)) return Promise.resolve(false);
+        world.commitments.delete(id);
+        return Promise.resolve(true);
+      },
     },
     links: {
       add: (link) => {

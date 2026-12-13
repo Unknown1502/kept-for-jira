@@ -14,6 +14,9 @@ import {
   updateCommitment,
   waiveCommitment,
 } from './ledger-service';
+import { DEMO_CLOCK_LABEL, readDemoClock } from './demo-clock';
+import { getDemoStatus, loadDemoData, resetDemoData } from './demo-environment';
+import { formatDate } from './presentation/format';
 import { getIssueContext, simulateSlip } from './issue-context';
 import type { HostIssue } from './issue-context';
 import type { Caller, Deps } from './ports';
@@ -117,6 +120,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       isEditor: await isEditor(deps, caller),
       isAdmin: await deps.authorizer.isJiraAdmin(caller.accountId).catch(() => false),
       ...(await getDisplaySettings(deps)),
+      demoClock: await demoClockBanner(deps),
     },
   }),
   listCommitments: (deps, caller, p) => listCommitments(deps, caller, p),
@@ -177,7 +181,20 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
   reevaluateCommitment: withId((deps, caller, id) => reevaluateCommitment(deps, caller, id)),
   getSettings: (deps, caller) => getSettings(deps, caller),
   updateSettings: (deps, caller, p) => updateSettings(deps, caller, p['settings']),
+  // Demo environment (admins only). Load takes nothing from the client: owners and the synthetic
+  // markers are decided on the server. Reset needs { confirm: true }.
+  getDemoStatus: (deps, caller) => getDemoStatus(deps, caller),
+  loadDemoData: (deps, caller) => loadDemoData(deps, caller),
+  resetDemoData: (deps, caller, p) => resetDemoData(deps, caller, p),
 };
+
+/** The app-wide banner while the demo clock is set: synthetic records only, never real time. */
+async function demoClockBanner(
+  deps: Deps,
+): Promise<{ readonly label: string; readonly date: string } | null> {
+  const demo = await readDemoClock(deps).catch(() => null);
+  return demo === null ? null : { label: DEMO_CLOCK_LABEL, date: formatDate(demo) };
+}
 
 export const API_FUNCTIONS: readonly string[] = Object.keys(HANDLERS);
 
