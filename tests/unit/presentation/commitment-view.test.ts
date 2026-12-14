@@ -98,6 +98,7 @@ describe('C-101 after the version move (demo step 4)', () => {
         issueKey: 'PLAT-12',
         role: 'Primary',
         jiraStatus: expect.any(String) as string,
+        dueDate: 'Not set',
         fixVersion: 'Version 4.2 · Feb 12, 2027',
         fixVersionNote: 'Unreleased · release date',
       },
@@ -291,6 +292,7 @@ describe('other states', () => {
     expect(v.delta?.markers.map((m) => m.kind)).not.toContain('forecast');
     expect(v.evidence[0]).toMatchObject({
       jiraStatus: 'Kept cannot read this work item',
+      dueDate: 'Unavailable',
       fixVersion: 'Unavailable',
     });
     expect(v.evidenceNote).toBe(

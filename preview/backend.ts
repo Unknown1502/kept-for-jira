@@ -27,6 +27,10 @@ export interface Backend {
   role: Role;
   host: { issueId: string; issueKey: string } | null;
   jira: Record<string, LinkedIssueFact>;
+  /** Preview-only fault injection, to look at the loading, failed and Jira-unavailable states. */
+  latencyMs: number;
+  offline: boolean;
+  jiraDown: boolean;
   invoke(name: string, payload: Record<string, unknown>): Promise<unknown>;
   /** Moves the PLAT-12 release date, then runs the REAL event pipeline for the resulting Jira event. */
   releaseEvent(date: string): Promise<string>;
@@ -38,7 +42,9 @@ export const currentBackend = (): Backend => {
   return backend;
 };
 
-export async function createBackend(): Promise<Backend> {
+export async function createBackend(options: { seed?: boolean } = {}): Promise<Backend> {
+  const seed = options.seed ?? true;
+  let b!: Backend;
   const world = makeWorld();
   (world.deps as { simulatedJira?: boolean }).simulatedJira = true;
   world.editors.add(ACCOUNT.admin);
@@ -65,29 +71,44 @@ export async function createBackend(): Promise<Backend> {
   (world.deps as { facts: unknown }).facts = {
     read: (links: readonly CommitmentLink[]) =>
       Promise.resolve(
-        facts(
-          links.map((l) => ({ ...(jira[l.issueKey] as LinkedIssueFact), role: l.role })),
-          { fetchedAt: world.clock.now() },
-        ),
+        (b as Backend | undefined)?.jiraDown === true
+          ? {
+              outcome: 'UNAVAILABLE' as const,
+              fetchedAt: world.clock.now(),
+              reason: 'FETCH_FAILED' as const,
+              detail: 'Jira did not respond (preview: Jira unreachable).',
+            }
+          : facts(
+              links.map((l) => ({ ...(jira[l.issueKey] as LinkedIssueFact), role: l.role })),
+              { fetchedAt: world.clock.now() },
+            ),
       ),
   };
 
   // The same admin-only load an administrator runs from Settings > Demo environment.
-  const loaded = await loadDemoData(
-    world.deps,
-    { accountId: ACCOUNT.admin },
-    { ownerAccountId: 'acct-owner-1' },
-  );
-  if (!loaded.ok) throw new Error(`preview seed: ${loaded.error.message}`);
+  if (seed) {
+    const loaded = await loadDemoData(
+      world.deps,
+      { accountId: ACCOUNT.admin },
+      { ownerAccountId: 'acct-owner-1' },
+    );
+    if (!loaded.ok) throw new Error(`preview seed: ${loaded.error.message}`);
+  }
   world.sentNotifications.length = 0;
 
-  const b: Backend = {
+  b = {
     world,
     role: 'editor',
     host: null,
     jira,
-    invoke: (name, payload) =>
-      handleApiRequest(world.deps, { accountId: ACCOUNT[b.role] }, name, payload, b.host),
+    latencyMs: 0,
+    offline: false,
+    jiraDown: false,
+    invoke: async (name, payload) => {
+      if (b.latencyMs > 0) await new Promise((r) => setTimeout(r, b.latencyMs));
+      if (b.offline) throw new Error('preview: the backend is unreachable');
+      return handleApiRequest(world.deps, { accountId: ACCOUNT[b.role] }, name, payload, b.host);
+    },
     async releaseEvent(date) {
       jira['PLAT-12'] = slipped('PLAT-12', '10001', date);
       const before = world.sentNotifications.length;

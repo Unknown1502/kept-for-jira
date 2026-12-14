@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { MIN_WAIVER_REASON } from '../../../src/application/ledger-service';
 import {
   auditLabel,
   buildCommitmentPayload,
@@ -13,10 +14,21 @@ import {
   errorMessage,
   formatArr,
   formatMoney,
+  isFiltered,
   jiraReadinessText,
+  ledgerEmpty,
   lifecycleLabel,
   minorUnitsToInput,
+  pageRange,
   parseMoneyInput,
+  patchQuery,
+  renegotiateProblems,
+  retainedNotice,
+  sentenceSegments,
+  statsLine,
+  waiverProblem,
+  WAIVER_REASON_MIN,
+  sortOptions,
   statusStyle,
 } from '../../../src/frontend/view-model';
 import type { DemoStatusShape } from '../../../src/frontend/view-model';
@@ -261,5 +273,184 @@ describe('Settings > Demo environment (P0-3)', () => {
     expect(demoErrorText({ code: 'INTERNAL', message: 'stack' })).toBe(
       'Something went wrong. Please try again.',
     );
+  });
+});
+
+describe('ledger controls (state only; the server filters, sorts and pages)', () => {
+  const query = {
+    bucket: 'ALL',
+    search: '',
+    customer: null,
+    due: 'ANY',
+    sort: 'urgency',
+    direction: 'asc',
+    page: 1,
+  } as const;
+
+  it('offers sorting by ARR only to viewers of ARR', () => {
+    expect(sortOptions(true).map((o) => o.value)).toEqual([
+      'urgency',
+      'contractDate',
+      'slack',
+      'arr',
+    ]);
+    expect(sortOptions(false).map((o) => o.value)).toEqual(['urgency', 'contractDate', 'slack']);
+  });
+
+  it('a changed filter or sort goes back to page 1; paging keeps the filters', () => {
+    const paged = { ...query, page: 3 };
+    expect(patchQuery(paged, { bucket: 'BREACHED' })).toMatchObject({
+      bucket: 'BREACHED',
+      page: 1,
+    });
+    expect(patchQuery(paged, { search: 'acme' }).page).toBe(1);
+    expect(patchQuery(paged, { due: 'OVERDUE' }).page).toBe(1);
+    expect(patchQuery(paged, { sort: 'slack', direction: 'desc' }).page).toBe(1);
+    expect(patchQuery({ ...query, bucket: 'WATCH' }, { page: 2 })).toMatchObject({
+      bucket: 'WATCH',
+      page: 2,
+    });
+  });
+
+  it('knows when anything narrows the list', () => {
+    expect(isFiltered(query)).toBe(false);
+    expect(isFiltered({ ...query, sort: 'slack', direction: 'desc', page: 4 })).toBe(false);
+    for (const patch of [
+      { bucket: 'AT_RISK' },
+      { search: 'x' },
+      { customer: 'Initech' },
+      { due: 'NEXT_30' },
+    ] as const) {
+      expect(isFiltered({ ...query, ...patch })).toBe(true);
+    }
+  });
+
+  it('empty states say what to do, and differ for an empty ledger and an empty filter', () => {
+    expect(ledgerEmpty({ total: 0, matching: 0, canEdit: true })).toEqual({
+      kind: 'none',
+      header: 'No commitments yet',
+      description:
+        'Record the first promise you made to a customer, or import them from a CSV file.',
+    });
+    expect(ledgerEmpty({ total: 0, matching: 0, canEdit: false })?.description).toBe(
+      'Commitment Editors have not recorded any promises yet.',
+    );
+    expect(ledgerEmpty({ total: 5, matching: 0, canEdit: true })).toEqual({
+      kind: 'no-match',
+      header: 'No commitment matches these filters',
+      description: 'Clear the filters to see all 5 commitments.',
+    });
+    expect(ledgerEmpty({ total: 1, matching: 0, canEdit: true })?.description).toBe(
+      'Clear the filters to see the 1 commitment.',
+    );
+    expect(ledgerEmpty({ total: 5, matching: 2, canEdit: true })).toBeNull();
+  });
+
+  it('the page range uses an en dash and the real page size', () => {
+    expect(pageRange({ page: 1, pageSize: 25, matching: 60, shown: 25 })).toBe(
+      'Showing 1–25 of 60',
+    );
+    expect(pageRange({ page: 3, pageSize: 25, matching: 60, shown: 10 })).toBe(
+      'Showing 51–60 of 60',
+    );
+    expect(pageRange({ page: 1, pageSize: 25, matching: 1, shown: 1 })).toBe('Showing 1 of 1');
+    expect(pageRange({ page: 1, pageSize: 25, matching: 0, shown: 0 })).toBe('');
+  });
+});
+
+describe('last-known data is labelled, never passed off as current', () => {
+  it('names the time of the data that is still on screen', () => {
+    expect(retainedNotice('Dec 16, 2026, 09:30')).toBe(
+      'Showing the last data Kept loaded (Dec 16, 2026, 09:30). It could not be refreshed, so it may be out of date.',
+    );
+  });
+});
+
+describe('the portfolio sentence is laid out as inline pieces', () => {
+  it('keeps edge spaces as no-break spaces and the filter bucket on its piece', () => {
+    const out = sentenceSegments([
+      { text: '5 commitments carry $575,000 in ARR' },
+      { text: ' (1 without ARR recorded)' },
+      { text: '.' },
+      { text: ' ' },
+      { text: '2 at risk', bucket: 'AT_RISK' },
+      { text: ' and ' },
+      { text: '1 breached', bucket: 'BREACHED' },
+      { text: '.' },
+    ]);
+    expect(out.map((p) => p.text)).toEqual([
+      '5 commitments carry $575,000 in ARR',
+      '\u00a0(1 without ARR recorded)',
+      '.',
+      '\u00a0',
+      '2 at risk',
+      '\u00a0and\u00a0',
+      '1 breached',
+      '.',
+    ]);
+    expect(out.filter((p) => p.bucket !== undefined).map((p) => p.bucket)).toEqual([
+      'AT_RISK',
+      'BREACHED',
+    ]);
+    expect(new Set(out.map((p) => p.key)).size).toBe(out.length);
+  });
+  it('never contains an exposure total word', () => {
+    const text = sentenceSegments([{ text: '3 commitments.' }])
+      .map((p) => p.text)
+      .join('');
+    expect(text).not.toMatch(/exposure|at stake|total at risk/i);
+  });
+});
+
+describe('the ledger stats line', () => {
+  it('lists closed promises, the next contract date and the last evaluation', () => {
+    expect(
+      statsLine({
+        fulfilledOnTime: { count: 1, refs: ['C-099'] },
+        missed: { count: 0, refs: [] },
+        nextContract: { date: 'Jan\u00a015, 2027', reference: 'C-101' },
+        evaluated: 'Dec\u00a016, 2026 · demo clock',
+      }),
+    ).toBe(
+      'Fulfilled on time: 1 (C-099). Missed: 0. Next contract date: Jan\u00a015, 2027 (C-101). Last evaluated Dec\u00a016, 2026 · demo clock.',
+    );
+  });
+  it('handles an empty ledger without inventing a date', () => {
+    expect(
+      statsLine({
+        fulfilledOnTime: { count: 0, refs: [] },
+        missed: { count: 0, refs: [] },
+        nextContract: null,
+        evaluated: null,
+      }),
+    ).toBe('Fulfilled on time: 0. Missed: 0. No upcoming contract date.');
+  });
+});
+
+describe('waiver and renegotiation feedback', () => {
+  it('uses the same minimum reason length as the server', () => {
+    expect(WAIVER_REASON_MIN).toBe(MIN_WAIVER_REASON);
+  });
+  it('asks for at least 15 characters and says how many were given', () => {
+    expect(waiverProblem('')).toBe('Give a reason of at least 15 characters.');
+    expect(waiverProblem('too short')).toBe('Give a reason of at least 15 characters (9 so far).');
+    expect(waiverProblem('   padded   ')).toBe(
+      'Give a reason of at least 15 characters (6 so far).',
+    );
+    expect(waiverProblem('Customer cancelled the module')).toBeNull();
+    expect(waiverProblem('123456789012345')).toBeNull();
+  });
+  it('requires a real, different date and a reason to renegotiate', () => {
+    expect(renegotiateProblems('', '2027-01-15', '')).toEqual({
+      date: 'Choose the new contract date.',
+      reason: 'Give the reason the date moved.',
+    });
+    expect(renegotiateProblems('2027-01-15', '2027-01-15', 'x').date).toBe(
+      'Choose a date different from the current contract date.',
+    );
+    expect(renegotiateProblems('2027-02-15', '2027-01-15', 'Customer asked')).toEqual({
+      date: null,
+      reason: null,
+    });
   });
 });

@@ -7,6 +7,12 @@ modules:
       render: native
       resolver:
         function: kept-resolver
+      # Sidebar subpages. Jira only changes the page URL; the app reads it (src/frontend/routes.ts).
+      pages:
+        - title: Commitments
+          route: commitments
+        - title: Risk
+          route: risk
   # Issue view panel. Works in the NEW Jira issue view only (not the old one).
   jira:issueContext:
     - key: kept-issue-panel

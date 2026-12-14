@@ -1,4 +1,4 @@
-import { daysBetween } from '../../domain/shared/dates';
+import { addDays, daysBetween } from '../../domain/shared/dates';
 import type { DateOnly } from '../../domain/shared/dates';
 import { ok } from '../../domain/shared/result';
 import type { Result } from '../../domain/shared/result';
@@ -36,10 +36,14 @@ export const LEDGER_PAGE_SIZE = 25;
 
 export type LedgerSort = 'urgency' | 'contractDate' | 'slack' | 'arr';
 
+/** Contract-date window, from each row's own evaluation day; closed promises never match. */
+export type LedgerDueFilter = 'ANY' | 'OVERDUE' | 'NEXT_30' | 'NEXT_90';
+
 export interface LedgerQuery {
   readonly bucket: LedgerBucket | 'ALL';
   readonly search: string;
   readonly customer: string | null;
+  readonly due: LedgerDueFilter;
   readonly sort: LedgerSort;
   readonly direction: 'asc' | 'desc';
   readonly page: number;
@@ -103,6 +107,7 @@ export interface LedgerView {
   readonly rows: readonly LedgerRow[];
   readonly matching: number;
   readonly page: number;
+  readonly pageSize: number;
   readonly pageCount: number;
   readonly query: LedgerQuery;
   readonly truncated: boolean;
@@ -110,6 +115,7 @@ export interface LedgerView {
 
 const BUCKETS = new Set<string>(BUCKET_ORDER);
 const SORTS: readonly LedgerSort[] = ['urgency', 'contractDate', 'slack', 'arr'];
+const DUE_FILTERS: readonly LedgerDueFilter[] = ['ANY', 'OVERDUE', 'NEXT_30', 'NEXT_90'];
 
 /** Every field is validated: the payload is untrusted. Unknown values fall back to defaults. */
 export function parseLedgerQuery(raw: unknown): LedgerQuery {
@@ -123,11 +129,12 @@ export function parseLedgerQuery(raw: unknown): LedgerQuery {
     typeof r['customer'] === 'string' && r['customer'].length > 0
       ? r['customer'].slice(0, 255)
       : null;
+  const due = DUE_FILTERS.find((d) => d === r['due']) ?? 'ANY';
   const sort = SORTS.find((s) => s === r['sort']) ?? 'urgency';
   const direction = r['direction'] === 'desc' ? 'desc' : 'asc';
   const page =
     typeof r['page'] === 'number' && Number.isInteger(r['page']) && r['page'] >= 1 ? r['page'] : 1;
-  return { bucket, search, customer, sort, direction, page };
+  return { bucket, search, customer, due, sort, direction, page };
 }
 
 function riskNote(l: Loaded, bucket: LedgerBucket, tz: string, margin: number): string | null {
@@ -425,9 +432,20 @@ export async function getLedgerView(
   ];
 
   const needle = query.search.toLowerCase();
+  const inWindow = (l: Loaded | undefined): boolean => {
+    if (query.due === 'ANY') return true;
+    if (l === undefined) return false;
+    const state = l.commitment.lifecycleState;
+    if (state === 'FULFILLED' || state === 'WAIVED') return false;
+    const day = dayFor(l);
+    const due = l.commitment.dueDate;
+    if (query.due === 'OVERDUE') return due < day;
+    return due >= day && due <= addDays(day, query.due === 'NEXT_30' ? 30 : 90);
+  };
   const filtered = all.filter((r) => {
     if (query.bucket !== 'ALL' && r.bucket !== query.bucket) return false;
     if (query.customer !== null && r.customerName !== query.customer) return false;
+    if (!inWindow(byId.get(r.id))) return false;
     if (needle.length === 0) return true;
     const l = byId.get(r.id);
     const keys = l?.links.map((x) => x.issueKey.toLowerCase()) ?? [];
@@ -471,6 +489,7 @@ export async function getLedgerView(
     rows: sorted.slice((page - 1) * LEDGER_PAGE_SIZE, page * LEDGER_PAGE_SIZE),
     matching: sorted.length,
     page,
+    pageSize: LEDGER_PAGE_SIZE,
     pageCount,
     query: { ...query, page },
     truncated: portfolio.truncated,

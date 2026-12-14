@@ -62,6 +62,8 @@ export interface EvidenceRow {
   readonly role: 'Primary' | 'Supporting';
   /** Jira's own status words, never recoloured. */
   readonly jiraStatus: string;
+  /** The work item's own due date: "Jan 31, 2027", "Not set" or "Unavailable". */
+  readonly dueDate: string;
   readonly fixVersion: string;
   readonly fixVersionNote: string | null;
 }
@@ -562,6 +564,7 @@ async function readEvidence(
         issueKey: link.issueKey,
         role,
         jiraStatus: 'Kept cannot read this work item',
+        dueDate: 'Unavailable',
         fixVersion: 'Unavailable',
         fixVersionNote: null,
       };
@@ -574,6 +577,7 @@ async function readEvidence(
       issueKey: f.issueKey,
       role,
       jiraStatus: f.statusName ?? (f.isDone ? 'Done' : 'Not in source'),
+      dueDate: f.dueDate === null ? 'Not set' : formatDate(f.dueDate),
       fixVersion:
         v === undefined
           ? 'No fix version'

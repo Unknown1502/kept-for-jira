@@ -161,6 +161,7 @@ describe('query parsing (untrusted payload)', () => {
       bucket: 'ALL',
       search: '',
       customer: null,
+      due: 'ANY',
       sort: 'urgency',
       direction: 'asc',
       page: 1,
@@ -175,6 +176,7 @@ describe('query parsing (untrusted payload)', () => {
         sort: 'constructor',
         direction: 'sideways',
         page: 0,
+        due: 'hasOwnProperty',
       }),
     ).toEqual(defaults);
     expect(parseLedgerQuery({ page: 1.5 }).page).toBe(1);
@@ -187,6 +189,7 @@ describe('query parsing (untrusted payload)', () => {
         bucket: 'WATCH',
         search: `  ${'x'.repeat(150)}  `,
         customer: 'Initech',
+        due: 'NEXT_90',
         sort: 'slack',
         direction: 'desc',
         page: 3,
@@ -195,6 +198,7 @@ describe('query parsing (untrusted payload)', () => {
       bucket: 'WATCH',
       search: 'x'.repeat(100),
       customer: 'Initech',
+      due: 'NEXT_90',
       sort: 'slack',
       direction: 'desc',
       page: 3,
@@ -219,12 +223,28 @@ describe('filters, search and paging', () => {
     expect(filtered.chips.find((c) => c.bucket === 'WATCH')?.selected).toBe(true);
   });
 
+  it("filters by contract date: overdue, next 30 and next 90 days from each row's own day", async () => {
+    const d = await createDemoWorld();
+    const refs = async (q: unknown) => (await view(d, ED, q)).rows.map((r) => r.reference);
+    // Demo day Dec 16, 2026: C-105 was due Dec 10; the rest fall 46 to 89 days out.
+    expect(await refs({ due: 'OVERDUE' })).toEqual(['C-105']);
+    expect(await refs({ due: 'NEXT_30' })).toEqual([]);
+    expect(await refs({ due: 'NEXT_90' })).toEqual(['C-103', 'C-102', 'C-101', 'C-104']);
+    const combined = await view(d, ED, { due: 'NEXT_90', customer: 'Globex Logistics' });
+    expect(combined.rows.map((r) => r.reference)).toEqual(['C-102', 'C-104']);
+    // The date filter never changes the totals or the chip counts.
+    expect(combined.total).toBe(5);
+    expect(combined.chips.find((c) => c.bucket === 'ALL')?.count).toBe(5);
+  });
+
   it('clamps a page past the end to the last page', async () => {
     const v = await view(await createDemoWorld(), ED, { page: 99 });
     expect(v.page).toBe(1);
     expect(v.pageCount).toBe(1);
     expect(v.query.page).toBe(1);
     expect(v.rows).toHaveLength(5);
+    // The UI shows the range from the server's own page size, never a copy of it.
+    expect(v.pageSize).toBe(25);
   });
 });
 

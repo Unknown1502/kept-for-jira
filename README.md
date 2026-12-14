@@ -11,7 +11,9 @@ SQLite harness) exist, along with:
 - Jira linking, the issue panel and event-driven recomputation (logic);
 - the v2 presentation layer;
 - an administrator demo environment: load, safe reset and a labelled demo clock
-  ([docs/DEMO_SCENARIO.md](docs/DEMO_SCENARIO.md)).
+  ([docs/DEMO_SCENARIO.md](docs/DEMO_SCENARIO.md));
+- the V2 interface: responsive ledger with Promise Delta, detail, risk queue, issue panel and CSV import
+  ([ADR 0012](docs/adr/0012-v2-ui-routing-breakpoints-and-ui-kit-limits.md)).
 
 The app has **not** been deployed. The UI has been rendered only in a local look-alike preview
 (`npm run preview`), and nothing has run against a real Forge SQL database or Jira site.

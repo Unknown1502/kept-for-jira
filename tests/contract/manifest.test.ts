@@ -1,8 +1,11 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
+
+import { LEDGER_MODULE_KEY } from '../../src/frontend/issue-view-model';
+import { parseRoute, SUBPAGES } from '../../src/frontend/routes';
 
 interface FnModule {
   key: string;
@@ -19,6 +22,7 @@ interface Manifest {
       resource: string;
       render?: string;
       resolver?: { function: string };
+      pages?: { title: string; route: string }[];
     }[];
     function: FnModule[];
     consumer: { key: string; queue: string; function: string }[];
@@ -103,6 +107,35 @@ describe('manifest.yml contract', () => {
     const resource = manifest.resources?.find((r) => r.key === page?.resource);
     expect(resource, 'page resource is declared').toBeDefined();
     expect(existsSync(resolve(root, resource?.path ?? 'missing'))).toBe(true);
+  });
+
+  it('registers the Commitments and Risk subpages the app routes (one globalPage, pages only)', () => {
+    const globalPages = manifest.modules['jira:globalPage'] ?? [];
+    expect(globalPages).toHaveLength(1);
+    const page = globalPages[0];
+    expect(page?.key).toBe(LEDGER_MODULE_KEY);
+    expect(page?.pages).toEqual(SUBPAGES.map((p) => ({ title: p.title, route: p.route })));
+    expect(page as Record<string, unknown>).not.toHaveProperty('sections');
+    // every registered route resolves to a screen of the app, and distinct routes to distinct screens
+    const screens = (page?.pages ?? []).map((p) => parseRoute(`/${p.route}`).name);
+    expect(screens).toEqual(['ledger', 'risk']);
+  });
+
+  it('every function the frontend calls is defined by the resolver API', () => {
+    const api = readFileSync(resolve(root, 'src/application/api.ts'), 'utf8');
+    const dir = resolve(root, 'src/frontend');
+    const called = new Set<string>();
+    for (const f of readdirSync(dir).filter((n) => /\.tsx?$/.test(n))) {
+      for (const m of readFileSync(resolve(dir, f), 'utf8').matchAll(
+        /callApi<[^>]*(?:<[^>]*>)?[^>]*>\(\s*'([A-Za-z]+)'/g,
+      )) {
+        if (m[1] !== undefined) called.add(m[1]);
+      }
+    }
+    expect(called.size).toBeGreaterThan(10);
+    for (const name of called) expect(api, `${name} is called by the UI`).toContain(`${name}:`);
+    for (const name of ['getLedgerView', 'getCommitmentView', 'getRiskQueue', 'getIssueContext'])
+      expect(called.has(name) || name === 'getIssueContext', `${name} is used`).toBe(true);
   });
 
   it('requests exactly the scopes the adapters use; the only write scope is the issue property', () => {

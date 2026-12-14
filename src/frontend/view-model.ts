@@ -3,6 +3,11 @@
  * computes a forecast or checks a permission — the server does all of that. These functions only
  * turn server values into labels, and raw form text into a request payload.
  */
+import type {
+  LedgerQuery,
+  LedgerView,
+  SentencePart,
+} from '../application/presentation/ledger-view';
 
 export type LozengeAppearance = 'success' | 'inprogress' | 'moved' | 'removed' | 'default' | 'new';
 
@@ -344,4 +349,165 @@ export function demoErrorText(error: { code: string; message: string }): string 
     : error.code === 'INTERNAL'
       ? 'Something went wrong. Please try again.'
       : error.message;
+}
+
+// -------------------------------------------------------------------------------------------
+// Ledger controls. State only: the server filters, sorts and pages (getLedgerView).
+// -------------------------------------------------------------------------------------------
+
+/** The ledger's starting query: everything, most urgent first, page 1. Mirrors parseLedgerQuery({}). */
+export const DEFAULT_QUERY: LedgerQuery = {
+  bucket: 'ALL',
+  search: '',
+  customer: null,
+  due: 'ANY',
+  sort: 'urgency',
+  direction: 'asc',
+  page: 1,
+};
+
+export const SORT_OPTIONS: readonly { label: string; value: LedgerQuery['sort'] }[] = [
+  { label: 'Most urgent first', value: 'urgency' },
+  { label: 'Contract date', value: 'contractDate' },
+  { label: 'Least slack', value: 'slack' },
+  { label: 'ARR', value: 'arr' },
+];
+
+export const DUE_OPTIONS: readonly { label: string; value: LedgerQuery['due'] }[] = [
+  { label: 'Any contract date', value: 'ANY' },
+  { label: 'Overdue', value: 'OVERDUE' },
+  { label: 'Due in the next 30 days', value: 'NEXT_30' },
+  { label: 'Due in the next 90 days', value: 'NEXT_90' },
+];
+
+/** ARR sorting is offered only where ARR is visible; for anyone else it would be a dead option. */
+export function sortOptions(arrVisible: boolean): readonly (typeof SORT_OPTIONS)[number][] {
+  return arrVisible ? SORT_OPTIONS : SORT_OPTIONS.filter((o) => o.value !== 'arr');
+}
+
+/** A new filter, search or sort starts again at page 1; only an explicit page keeps the place. */
+export function patchQuery(query: LedgerQuery, patch: Partial<LedgerQuery>): LedgerQuery {
+  return { ...query, ...patch, page: patch.page ?? 1 };
+}
+
+export function isFiltered(query: LedgerQuery): boolean {
+  return (
+    query.bucket !== 'ALL' || query.search !== '' || query.customer !== null || query.due !== 'ANY'
+  );
+}
+
+export function ledgerEmpty(v: {
+  readonly total: number;
+  readonly matching: number;
+  readonly canEdit: boolean;
+}): { kind: 'none' | 'no-match'; header: string; description: string } | null {
+  if (v.total === 0) {
+    return {
+      kind: 'none',
+      header: 'No commitments yet',
+      description: v.canEdit
+        ? 'Record the first promise you made to a customer, or import them from a CSV file.'
+        : 'Commitment Editors have not recorded any promises yet.',
+    };
+  }
+  if (v.matching === 0) {
+    return {
+      kind: 'no-match',
+      header: 'No commitment matches these filters',
+      description:
+        v.total === 1
+          ? 'Clear the filters to see the 1 commitment.'
+          : `Clear the filters to see all ${String(v.total)} commitments.`,
+    };
+  }
+  return null;
+}
+
+export function pageRange(v: {
+  readonly page: number;
+  readonly pageSize: number;
+  readonly matching: number;
+  readonly shown: number;
+}): string {
+  if (v.matching === 0 || v.shown === 0) return '';
+  const from = (v.page - 1) * v.pageSize + 1;
+  const to = from + v.shown - 1;
+  return from === to
+    ? `Showing ${String(from)} of ${String(v.matching)}`
+    : `Showing ${String(from)}–${String(to)} of ${String(v.matching)}`;
+}
+
+/** Shown above data that is still on screen after a refresh failed. */
+export function retainedNotice(loadedAt: string): string {
+  return `Showing the last data Kept loaded (${loadedAt}). It could not be refreshed, so it may be out of date.`;
+}
+
+/**
+ * The portfolio sentence as inline pieces. The server's pieces carry plain spaces at their edges,
+ * and a flex item drops edge spaces, so each edge space becomes a no-break space here: the
+ * sentence then reads the same whether it is laid out as one line or as wrapped items.
+ */
+export function sentenceSegments(
+  parts: readonly SentencePart[],
+): { key: string; text: string; bucket: SentencePart['bucket'] }[] {
+  const pad = (t: string): string =>
+    t
+      .replace(/^ +/, (m) => '\u00a0'.repeat(m.length))
+      .replace(/ +$/, (m) => '\u00a0'.repeat(m.length));
+  return parts.map((p, i) => ({
+    key: `${String(i)}-${p.bucket ?? 'text'}`,
+    text: pad(p.text),
+    bucket: p.bucket,
+  }));
+}
+
+/** The ledger's one-line facts (counts of closed promises, the next contract date, last evaluation). */
+export function statsLine(stats: LedgerView['stats']): string {
+  const refs = (r: readonly string[]): string => (r.length === 0 ? '' : ` (${r.join(', ')})`);
+  const parts = [
+    `Fulfilled on time: ${String(stats.fulfilledOnTime.count)}${refs(stats.fulfilledOnTime.refs)}`,
+    `Missed: ${String(stats.missed.count)}${refs(stats.missed.refs)}`,
+    stats.nextContract === null
+      ? 'No upcoming contract date'
+      : `Next contract date: ${stats.nextContract.date} (${stats.nextContract.reference})`,
+  ];
+  if (stats.evaluated !== null) parts.push(`Last evaluated ${stats.evaluated}`);
+  return `${parts.join('. ')}.`;
+}
+
+// -------------------------------------------------------------------------------------------
+// Commitment actions: early, local feedback. The server enforces every rule again.
+// -------------------------------------------------------------------------------------------
+
+/** The server's minimum waiver reason (ledger-service MIN_WAIVER_REASON); a test keeps them equal. */
+export const WAIVER_REASON_MIN = 15;
+
+export function waiverProblem(reason: string): string | null {
+  const n = reason.trim().length;
+  if (n >= WAIVER_REASON_MIN) return null;
+  return n === 0
+    ? `Give a reason of at least ${String(WAIVER_REASON_MIN)} characters.`
+    : `Give a reason of at least ${String(WAIVER_REASON_MIN)} characters (${String(n)} so far).`;
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+export interface RenegotiateProblems {
+  readonly date: string | null;
+  readonly reason: string | null;
+}
+
+/** The new date must be a real, different date and a reason is required; the old date stays in history. */
+export function renegotiateProblems(
+  newDate: string,
+  currentIso: string,
+  reason: string,
+): RenegotiateProblems {
+  let date: string | null = null;
+  if (!ISO_DATE.test(newDate)) date = 'Choose the new contract date.';
+  else if (newDate === currentIso) date = 'Choose a date different from the current contract date.';
+  return {
+    date,
+    reason: reason.trim().length === 0 ? 'Give the reason the date moved.' : null,
+  };
 }

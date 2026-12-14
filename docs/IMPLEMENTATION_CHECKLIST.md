@@ -187,3 +187,26 @@ Design: [ADR 0011](adr/0011-demo-environment-clock-and-safe-reset.md); runbook: 
 | Migrations                                                                                 | NONE NEEDED                                    | existing `is_synthetic` + deterministic ids; v001-v013 unchanged              |
 | Offline manifest validation (placeholder app id)                                           | PASS                                           | `@forge/manifest` `validate()` success, 0 errors; manifest unchanged          |
 | Live load/reset on a site, property write as app, Jira demo artifacts                      | **BLOCKED**                                    | Node ≥22.23.4 for the Forge CLI, `forge login`, a Jira + JSM development site |
+
+## P0-4 — Complete V2 UI (2026-12-14)
+
+`npm run verify` exit 0: 63 files / 1244 tests (also in a clean copy after `npm ci`). `npm run test:coverage` exit 0
+(94.51% statements / 89.06% branches). Evidence levels: **local preview verified** (the real frontend and application
+code in a browser, with a UI Kit look-alike), **Forge bundle validated** (not done: no `forge` CLI session), **live Jira
+verified** (not done). Design deviations: [ADR 0012](adr/0012-v2-ui-routing-breakpoints-and-ui-kit-limits.md).
+
+| Item                                                                                         | Status                                    | Evidence / prerequisite                                                  |
+| -------------------------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------ |
+| Ledger: header, actions, sentence, chips, search, filters, sort, pagination, empty states    | PASS (view-model tests, local preview)    | `view-model.test.ts`, `ledger-view.test.ts`                              |
+| Ledger layouts: wide table, medium table, narrow cards; no horizontal scroll at 320 px       | PASS (local preview, measured)            | breakpoints are the ADS ones, not 700 px (ADR 0012)                      |
+| Promise Delta (xcss percentage widths; extreme, missing, negative values)                    | PASS (pure geometry tests, local preview) | `delta-view.test.ts`                                                     |
+| Detail: summary, linked work, evidence, timeline, Edit, Activate, Renegotiate, Waive, Link   | PASS (local preview, logic tests)         | waiver reason minimum 15 shared with the server, tested                  |
+| Issue panel: 5 rows then Show more, ranking, what-if labelled as not saved, live region      | PASS (logic tests, local preview)         | `issue-view-model.test.ts`; header status static (ADR 0012)              |
+| Risk view: groups, forecast changes, 90-day table, per-item ARR bars for editors only        | PASS (local preview)                      | no exposure totals                                                       |
+| Import CSV: paste, review with column mapping, commit, result                                | PASS (logic tests, local preview)         | `import-view.test.ts` (syncs with the server field list)                 |
+| Subpages in the manifest (Commitments, Risk)                                                 | PASS offline / **BLOCKED** live           | contract test; `@forge/manifest` validate: 0 errors (placeholder app id) |
+| Edge states: loading, empty, no match, Jira unavailable, failed refresh keeps last data      | PASS (local preview)                      | faults injected in the preview backend                                   |
+| ARR: viewers see no ARR text; missing is "Not set", never `$0`                               | PASS (presentation tests, local preview)  | server omission unchanged                                                |
+| Accessibility: keyboard, focus return on Escape, live region, invalid-field message          | PASS (local preview)                      | contrast, screen readers, WCAG **not measured**                          |
+| Forge bundle validation, `forge lint`, live Jira rendering, `router.navigate` path semantics | **BLOCKED**                               | `forge login`, a Jira + JSM development site                             |
+| Cross-vendor audit of the diff                                                               | **NOT RUN**                               | needs the user's authorization to send source to an external auditor     |

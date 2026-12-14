@@ -1,10 +1,10 @@
-import { events } from '@forge/bridge';
+import { events, router } from '@forge/bridge';
 import {
   Box,
   Button,
-  ButtonGroup,
   Heading,
   Inline,
+  Label,
   Range,
   SectionMessage,
   Stack,
@@ -17,65 +17,130 @@ import type { ReactNode } from 'react';
 import type {
   IssueCommitmentRow,
   IssueContextView,
+  SimulatedCommitment,
   SimulationResult,
 } from '../application/issue-context';
 import { callApi } from './api';
 import {
   clampDelay,
+  dateLabel,
   delayLabel,
+  evidenceNote,
+  hiddenCount,
   hostIssueBanner,
   MAX_SLIDER_DAYS,
+  moreHint,
+  nextActionText,
+  OPEN_FAILED,
+  openCommitmentTarget,
+  panelHeading,
+  SHOW_LESS,
+  SHOW_MORE,
   SIMULATION_BANNER,
+  simulationAnnouncement,
   slackChangeLabel,
-  slackLabel,
   statusChangeLabel,
+  visibleRows,
 } from './issue-view-model';
-import { ErrorBanner, Loading, StatusLozenge } from './parts';
-import { statusStyle } from './view-model';
+import { surface } from './layout';
+import { ErrorBanner, Loading, SlackValue, StatusBadge, StatusLozenge } from './parts';
+import { DeltaTrack } from './PromiseDelta';
+import { riskDisplay } from '../application/presentation/status';
+import { retainedNotice } from './view-model';
 
-const statusName = (s: string): string => statusStyle(s).label;
+const statusName = (s: string): string => riskDisplay(s).label;
 
-function CommitmentCard({ row }: { row: IssueCommitmentRow }): ReactNode {
+function CommitmentRow({
+  row,
+  onOpen,
+}: {
+  row: IssueCommitmentRow;
+  onOpen: (id: string) => void;
+}): ReactNode {
+  const note = evidenceNote(row.evidence);
   return (
-    <Box>
-      <Stack space="space.050">
-        <Inline space="space.100" alignBlock="center" spread="space-between">
-          <Text weight="bold">
-            {row.customerName} · {row.reference}
+    <Box xcss={surface} testId={`panel-row-${row.reference}`}>
+      <Stack space="space.075">
+        <Inline space="space.100" alignBlock="start" spread="space-between" shouldWrap>
+          <Text weight="semibold" maxLines={2}>
+            {row.customerName}
           </Text>
-          <StatusLozenge status={row.status} />
+          <StatusBadge display={row.display.risk} />
         </Inline>
-        <Text>{row.title}</Text>
-        <Text>
-          Promised {row.dueDate} · Forecast {row.forecastDate ?? 'none'} ·{' '}
-          {slackLabel(row.slackDays)}
+        <Button
+          appearance="subtle"
+          spacing="none"
+          onClick={() => {
+            onOpen(row.id);
+          }}
+        >
+          {`${row.reference} ${row.title}`}
+        </Button>
+        <DeltaTrack geometry={row.display.mini} size="mini" />
+        <Text size="small" color="color.text.subtle">
+          {row.display.miniName}
         </Text>
-        {row.arrText === undefined ? null : <Text>ARR {row.arrText}</Text>}
-        <Text>{row.explanation}</Text>
-        {row.evidence === 'COMPLETE' ? null : (
-          <Text>
-            Evidence is {row.evidence === 'PARTIAL' ? 'partial' : 'unavailable'}: this is not a
-            confirmed healthy status.
+        <Text>{row.display.promisedLine}</Text>
+        <Inline space="space.200" shouldWrap>
+          <Stack space="space.0">
+            <Text size="small" color="color.text.subtle">
+              Slack
+            </Text>
+            <SlackValue slack={row.display.slack} />
+          </Stack>
+          {row.arrText === undefined ? null : (
+            <Stack space="space.0">
+              <Text size="small" color="color.text.subtle">
+                ARR
+              </Text>
+              <Text
+                color={
+                  row.arr === null || row.arr === undefined ? 'color.text.subtle' : 'color.text'
+                }
+              >
+                {row.arrText}
+              </Text>
+            </Stack>
+          )}
+        </Inline>
+        {row.display.consequence !== null ? (
+          <Text size="small" color="color.text.subtle">
+            {`If missed: ${row.display.consequence}`}
           </Text>
-        )}
-        <Text>Next: {nextActionText(row.nextAction)}</Text>
+        ) : null}
+        {note !== null ? <Text size="small">{note}</Text> : null}
+        <Text size="small">{`Next: ${nextActionText(row.nextAction)}`}</Text>
       </Stack>
     </Box>
   );
 }
 
-function nextActionText(action: string): string {
-  const map: Readonly<Record<string, string>> = {
-    NONE: 'nothing needed',
-    MONITOR: 'keep an eye on it',
-    REVIEW_PLAN_OR_RENEGOTIATE: 'review the plan or renegotiate the date',
-    LINK_WORK_OR_RENEGOTIATE: 'link delivery work or renegotiate',
-    RESOLVE_BREACH: 'resolve the breach with the customer',
-    REQUEST_CUSTOMER_ACCEPTANCE: 'request customer acceptance',
-    RESTORE_JIRA_ACCESS_OR_LINK: 'restore Jira access or fix the link',
-    ADD_DATES_TO_LINKED_WORK: 'add dates to the linked work',
-  };
-  return map[action] ?? 'review';
+function SimulatedRow({ c }: { c: SimulatedCommitment }): ReactNode {
+  return (
+    <Box xcss={surface}>
+      <Stack space="space.075">
+        <Text weight="semibold">{`${c.customerName} · ${c.reference}`}</Text>
+        <Text size="small" color="color.text.subtle">
+          {`Promised ${dateLabel(c.dueDate)}`}
+        </Text>
+        <Inline space="space.100" alignBlock="center" shouldWrap>
+          <StatusLozenge status={c.before.status} />
+          <Text>→</Text>
+          <StatusLozenge status={c.after.status} />
+        </Inline>
+        <Text>{statusChangeLabel(c.before.status, c.after.status, statusName)}</Text>
+        <Text>
+          {`Forecast ${dateLabel(c.before.forecastDate, 'none')} → ${dateLabel(c.after.forecastDate, 'none')}`}
+        </Text>
+        <Text>
+          {`Slack ${c.before.slackDays === null ? 'unknown' : String(c.before.slackDays)} → ${c.after.slackDays === null ? 'unknown' : String(c.after.slackDays)} (${slackChangeLabel(c.slackChangeDays)})`}
+        </Text>
+        {c.arrText === undefined ? null : (
+          <Text size="small" color="color.text.subtle">{`ARR ${c.arrText}`}</Text>
+        )}
+      </Stack>
+    </Box>
+  );
 }
 
 function SimulationPanel({ disabled }: { disabled: boolean }): ReactNode {
@@ -101,64 +166,55 @@ function SimulationPanel({ disabled }: { disabled: boolean }): ReactNode {
 
   return (
     <Stack space="space.100">
-      <Heading size="small">What-if delivery slip</Heading>
-      <Text>
-        Move this issue's delivery later and see which customer promises it would put at risk.
+      <Heading size="small">What if this issue slips?</Heading>
+      <Text size="small" color="color.text.subtle">
+        Move this issue&apos;s delivery later and see which customer promises it would put at risk.
         Nothing is changed in Jira or in Kept.
       </Text>
-      <Text weight="bold">Delay: {delayLabel(days)}</Text>
-      <Range
-        name="delay"
-        min={0}
-        max={MAX_SLIDER_DAYS}
-        step={1}
-        defaultValue={14}
-        onChange={(v: number) => {
-          setDays(clampDelay(v));
-        }}
-      />
-      <ButtonGroup>
+      <Box>
+        <Label labelFor="slip-delay">{`Delay: ${delayLabel(days)}`}</Label>
+        <Range
+          id="slip-delay"
+          name="delay"
+          min={0}
+          max={MAX_SLIDER_DAYS}
+          step={1}
+          defaultValue={14}
+          onChange={(v: number) => {
+            setDays(clampDelay(v));
+          }}
+        />
+      </Box>
+      <Inline space="space.100" shouldWrap>
         <Button appearance="primary" isDisabled={busy || disabled} onClick={() => void run()}>
-          Simulate {delayLabel(days)}
+          {`Simulate ${delayLabel(days)}`}
         </Button>
         <Button isDisabled={busy || (result === null && error === null)} onClick={reset}>
           Reset
         </Button>
-      </ButtonGroup>
+      </Inline>
       {busy ? <Loading label="Simulating" /> : null}
       {error === null ? null : <ErrorBanner error={error} />}
+
+      {/* Polite live region: always mounted, so a result is announced when its text arrives. */}
+      <Box role="status">
+        {result === null ? null : (
+          <Stack space="space.100">
+            <SectionMessage title={SIMULATION_BANNER} appearance="warning">
+              <Text>{simulationAnnouncement(result)}</Text>
+            </SectionMessage>
+          </Stack>
+        )}
+      </Box>
       {result === null ? null : (
         <Stack space="space.100">
-          <SectionMessage title={SIMULATION_BANNER} appearance="warning">
-            <Text>{result.explanation}</Text>
-            {result.currentDeliveryDate === null ? null : (
-              <Text>
-                Delivery date: {result.currentDeliveryDate} →{' '}
-                {result.hypotheticalDeliveryDate ?? '?'}
-              </Text>
-            )}
-          </SectionMessage>
+          {result.currentDeliveryDate !== null && result.hypotheticalDeliveryDate !== null ? (
+            <Text weight="semibold">
+              {`Delivery of ${result.issueKey}: ${dateLabel(result.currentDeliveryDate)} → ${dateLabel(result.hypotheticalDeliveryDate)}`}
+            </Text>
+          ) : null}
           {result.commitments.map((c) => (
-            <Box key={c.id}>
-              <Stack space="space.050">
-                <Text weight="bold">
-                  {c.customerName} · {c.reference} — promised {c.dueDate}
-                </Text>
-                <Inline space="space.100" alignBlock="center">
-                  <StatusLozenge status={c.before.status} />
-                  <Text>→</Text>
-                  <StatusLozenge status={c.after.status} />
-                  <Text>{statusChangeLabel(c.before.status, c.after.status, statusName)}</Text>
-                </Inline>
-                <Text>
-                  Forecast {c.before.forecastDate ?? 'none'} → {c.after.forecastDate ?? 'none'} ·{' '}
-                  {slackLabel(c.before.slackDays)} → {slackLabel(c.after.slackDays)} (
-                  {slackChangeLabel(c.slackChangeDays)})
-                </Text>
-                {c.arrText === undefined ? null : <Text>ARR {c.arrText}</Text>}
-                <Text>{c.after.explanation}</Text>
-              </Stack>
-            </Box>
+            <SimulatedRow key={c.id} c={c} />
           ))}
         </Stack>
       )}
@@ -185,15 +241,23 @@ export function IssuePanel(): ReactNode {
   const [view, setView] = useState<IssueContextView | null>(null);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadedAt, setLoadedAt] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [openFailed, setOpenFailed] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
-    setError(null);
     // ARR arrives already formatted (editors only), so no currency lookup is needed here.
     const r = await callApi<IssueContextView>('getIssueContext');
     setLoading(false);
-    if (r.ok) setView(r.data);
-    else setError(r.error);
+    if (r.ok) {
+      setView(r.data);
+      setError(null);
+      setLoadedAt(new Date().toLocaleString('en-US'));
+    } else {
+      // Keep the last good view on screen (labelled) rather than blanking the panel.
+      setError(r.error);
+    }
   }, []);
 
   const hasIssue = context !== undefined && hasIssueKey(context.extension);
@@ -227,6 +291,13 @@ export function IssuePanel(): ReactNode {
     };
   }, [hasIssue, load]);
 
+  const open = (id: string): void => {
+    setOpenFailed(false);
+    router.navigate(openCommitmentTarget(id)).catch(() => {
+      setOpenFailed(true);
+    });
+  };
+
   if (context === undefined) return <Loading label="Loading issue" />;
   if (!hasIssue) {
     return (
@@ -235,44 +306,94 @@ export function IssuePanel(): ReactNode {
       </SectionMessage>
     );
   }
-  if (error !== null) return <ErrorBanner error={error} onRetry={() => void load()} />;
-  if (view === null || loading) return <Loading label="Loading customer commitments" />;
+  if (view === null) {
+    return error !== null ? (
+      <ErrorBanner error={error} onRetry={() => void load()} />
+    ) : (
+      <Loading label="Loading customer commitments" />
+    );
+  }
 
   const banner = hostIssueBanner(view.hostIssue);
+  const count = view.commitments.length;
+  const shown = visibleRows(view.commitments, expanded);
+  const hidden = hiddenCount(count, expanded);
+
   return (
     <Stack space="space.200">
+      <Stack space="space.075">
+        <Inline space="space.100" alignBlock="center" spread="space-between" shouldWrap>
+          <Heading size="small">Kept</Heading>
+          {view.worst !== null ? <StatusBadge display={view.worst} legacy /> : null}
+        </Inline>
+        <Text weight="semibold">{panelHeading(count, view.issueKey)}</Text>
+        <Text size="small" color="color.text.subtle">
+          {`${view.summary} ${view.evaluated}`}
+        </Text>
+      </Stack>
+
+      {error !== null ? (
+        <SectionMessage appearance="warning" title="Could not refresh">
+          <Stack space="space.100">
+            <Text>{retainedNotice(loadedAt ?? 'earlier')}</Text>
+            <Box>
+              <Button onClick={() => void load()}>Try again</Button>
+            </Box>
+          </Stack>
+        </SectionMessage>
+      ) : null}
       {banner.kind === 'warning' ? (
         <SectionMessage appearance="warning">
           <Text>{banner.message}</Text>
         </SectionMessage>
       ) : null}
-      {view.commitments.length === 0 ? (
-        <Text>
-          No open customer commitment depends on {view.issueKey}.
+      {openFailed ? (
+        <SectionMessage appearance="information">
+          <Text>{OPEN_FAILED}</Text>
+        </SectionMessage>
+      ) : null}
+
+      {count === 0 ? (
+        <Text color="color.text.subtle">
           {view.closedCount > 0
-            ? ` ${String(view.closedCount)} closed or draft commitment(s) are linked.`
-            : ''}
+            ? `${String(view.closedCount)} closed or draft commitment(s) are linked.`
+            : 'Link a customer commitment to this issue in Kept to see it here.'}
         </Text>
       ) : (
         <Stack space="space.150">
-          <Inline space="space.100" alignBlock="center" spread="space-between">
-            <Heading size="small">
-              {String(view.commitments.length)} customer promise
-              {view.commitments.length === 1 ? '' : 's'} depend on {view.issueKey}
-            </Heading>
-          </Inline>
-          <Text>Least slack first. Each promise is judged against its own contractual date.</Text>
-          {view.commitments.map((row) => (
-            <CommitmentCard key={row.id} row={row} />
+          <Text size="small" color="color.text.subtle">
+            Least slack first. Each promise is judged against its own contract date.
+          </Text>
+          {shown.map((row) => (
+            <CommitmentRow key={row.id} row={row} onOpen={open} />
           ))}
+          {count > shown.length || expanded ? (
+            <Stack space="space.050">
+              {hidden > 0 ? <Text size="small">{moreHint(hidden)}</Text> : null}
+              <Box>
+                <Button
+                  onClick={() => {
+                    setExpanded((e) => !e);
+                  }}
+                >
+                  {expanded ? SHOW_LESS : SHOW_MORE}
+                </Button>
+              </Box>
+            </Stack>
+          ) : null}
           {view.commitmentsTruncated ? (
-            <Text>Only the first commitments are shown; open the Kept ledger for the rest.</Text>
+            <Text size="small" color="color.text.subtle">
+              Only the first commitments are shown; open the Kept page for the rest.
+            </Text>
           ) : null}
         </Stack>
       )}
-      <SimulationPanel disabled={view.commitments.length === 0} />
-      <Inline>
-        <Button onClick={() => void load()}>Refresh</Button>
+
+      <SimulationPanel disabled={count === 0} />
+      <Inline space="space.100" alignBlock="center">
+        <Button isDisabled={loading} onClick={() => void load()}>
+          {loading ? 'Refreshing…' : 'Refresh'}
+        </Button>
       </Inline>
     </Stack>
   );
