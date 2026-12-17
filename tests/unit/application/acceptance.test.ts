@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { decideAcceptance, getAcceptanceView } from '../../../src/application/acceptance-service';
 import { recomputeCommitment } from '../../../src/application/recompute';
-import { seedDemoScenario } from '../../../src/application/seed';
+import { seedDemoScenario } from '../../helpers/seed';
 import type { FakeWorld } from '../../helpers/fakes';
 import { makeWorld } from '../../helpers/fakes';
 import {

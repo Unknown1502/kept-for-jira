@@ -347,8 +347,13 @@ export interface PlacedLabel {
 export interface LabelRows {
   readonly above: readonly PlacedLabel[];
   readonly below: readonly PlacedLabel[];
-  /** Ids that did not fit at this width; their facts stay in the sentence. */
+  /** Ids that did not fit at this width, even in their shortest wording. */
   readonly dropped: readonly string[];
+  /**
+   * The full wording of each dropped label, in the same order, so the page can say in text what
+   * the picture could not label. A fact is never lost because a label did not fit.
+   */
+  readonly droppedText: readonly string[];
 }
 
 /** Average advance of 12 px body text (Atlassian Sans and Inter are close at this size). */
@@ -359,9 +364,17 @@ export function estimateWidthPx(text: string): number {
   return Math.ceil(text.length * CHAR_PX) + 4;
 }
 
-export function placeLabels(candidates: readonly LabelCandidate[], widthPx: number): LabelRows {
+/**
+ * One greedy pass: highest priority first, each label in the first wording (from `startAt`) and
+ * row where it fits without touching a neighbour.
+ */
+function placePass(
+  candidates: readonly LabelCandidate[],
+  widthPx: number,
+  startAt: number,
+): LabelRows {
   const placed: { above: PlacedLabel[]; below: PlacedLabel[] } = { above: [], below: [] };
-  const dropped: string[] = [];
+  const dropped: LabelCandidate[] = [];
   const order = [...candidates].sort((a, b) => b.priority - a.priority || a.pct - b.pct);
   const overlaps = (row: PlacedLabel[], left: number, right: number): boolean =>
     row.some((p) => {
@@ -372,8 +385,9 @@ export function placeLabels(candidates: readonly LabelCandidate[], widthPx: numb
   for (const c of order) {
     let done = false;
     const rows: ('above' | 'below')[] = c.row === 'above' ? ['above', 'below'] : ['below', 'above'];
+    const wordings = c.variants.slice(Math.min(startAt, c.variants.length - 1));
     for (const rowName of rows) {
-      for (const text of c.variants) {
+      for (const text of wordings) {
         const w = estimateWidthPx(text);
         if (w > widthPx) continue;
         const centre = (c.pct / 100) * widthPx;
@@ -392,10 +406,30 @@ export function placeLabels(candidates: readonly LabelCandidate[], widthPx: numb
       }
       if (done) break;
     }
-    if (!done) dropped.push(c.id);
+    if (!done) dropped.push(c);
   }
   const byLeft = (a: PlacedLabel, b: PlacedLabel): number => a.leftPct - b.leftPct;
-  return { above: placed.above.sort(byLeft), below: placed.below.sort(byLeft), dropped };
+  return {
+    above: placed.above.sort(byLeft),
+    below: placed.below.sort(byLeft),
+    dropped: dropped.map((c) => c.id),
+    droppedText: dropped.map((c) => c.variants[0] ?? c.id),
+  };
+}
+
+/**
+ * Places the labels in two rows. Wording is shortened before anything is dropped: if the full
+ * wordings leave a label without room, every label is retried one wording shorter, and so on,
+ * and the arrangement that drops the fewest labels wins (the fullest wording among ties).
+ */
+export function placeLabels(candidates: readonly LabelCandidate[], widthPx: number): LabelRows {
+  const levels = Math.max(1, ...candidates.map((c) => c.variants.length));
+  let best = placePass(candidates, widthPx, 0);
+  for (let level = 1; level < levels && best.dropped.length > 0; level += 1) {
+    const next = placePass(candidates, widthPx, level);
+    if (next.dropped.length < best.dropped.length) best = next;
+  }
+  return best;
 }
 
 /** The label candidates of the full delta, in the design's wording. */
@@ -457,6 +491,7 @@ export function fullDeltaLabels(
           variants: [
             `Previous forecast ${formatShortDate(m.date)}`,
             `Previous ${formatShortDate(m.date)}`,
+            `Was ${formatShortDate(m.date)}`,
           ],
         });
         break;
@@ -480,7 +515,11 @@ export function fullDeltaLabels(
             pct: m.pct,
             row: 'above',
             priority: 3,
-            variants: [thresholdLabel, `Consequence ${formatShortDate(m.date)}`],
+            variants: [
+              thresholdLabel,
+              `Consequence ${formatShortDate(m.date)}`,
+              `After ${formatShortDate(m.date)}`,
+            ],
           });
         }
         break;
@@ -489,8 +528,17 @@ export function fullDeltaLabels(
   return out;
 }
 
-/** Reference content widths (px) at which label rows are pre-computed: phone, tablet, desktop. */
-export const LABEL_WIDTHS = { narrow: 300, medium: 600, wide: 900 } as const;
+/**
+ * Track widths (px) at which label rows are pre-computed, one per layout band. Each is the
+ * smallest track the band can have on the detail page (page and card padding taken off the
+ * viewport, rail beside the main column from 64rem), so a label that fits here fits everywhere
+ * in the band:
+ *   narrow  < 48rem   320 px viewport is the floor
+ *   medium  48-64rem  768 px viewport, rail stacked below
+ *   wide    64-90rem  1024 px viewport, rail beside the main column
+ *   xwide   >= 90rem  1440 px viewport
+ */
+export const LABEL_WIDTHS = { narrow: 250, medium: 430, wide: 600, xwide: 740 } as const;
 export type LabelWidth = keyof typeof LABEL_WIDTHS;
 
 export function labelLayouts(
@@ -500,5 +548,6 @@ export function labelLayouts(
     narrow: placeLabels(candidates, LABEL_WIDTHS.narrow),
     medium: placeLabels(candidates, LABEL_WIDTHS.medium),
     wide: placeLabels(candidates, LABEL_WIDTHS.wide),
+    xwide: placeLabels(candidates, LABEL_WIDTHS.xwide),
   };
 }

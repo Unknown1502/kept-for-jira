@@ -102,3 +102,54 @@ export const ROW_RESULT: Readonly<
   INCOMPLETE: { label: 'Incomplete', appearance: 'inprogress', glyph: 'warning' },
   INVALID: { label: 'Skipped', appearance: 'removed', glyph: 'error' },
 };
+
+/** What UI Kit's FilePicker hands back for one chosen file (`data` is an encoded string). */
+export interface PickedFile {
+  readonly name: string;
+  readonly size: number;
+  readonly type: string;
+  readonly data: string;
+}
+
+const CSV_NAME = /\.csv$/i;
+const CSV_TYPES = new Set([
+  'text/csv',
+  'application/csv',
+  'application/vnd.ms-excel',
+  'text/plain',
+]);
+
+function base64Text(data: string): string | null {
+  const body = data.startsWith('data:') ? data.slice(data.indexOf(',') + 1) : data;
+  try {
+    const bin = atob(body);
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads a chosen CSV file into text. The FilePicker's `data` encoding is not documented in the
+ * types, so base64 (with or without a `data:` prefix) is tried first and plain text is accepted as
+ * a fallback; anything that is not valid UTF-8 text is refused. A byte-order mark is dropped. The
+ * server checks the text again, so this only decides whether to send it.
+ */
+export function decodePickedFile(
+  file: PickedFile,
+): { readonly ok: true; readonly text: string } | { readonly ok: false; readonly message: string } {
+  if (!CSV_NAME.test(file.name) && !CSV_TYPES.has(file.type)) {
+    return { ok: false, message: 'That is not a CSV file. Export a .csv file from a spreadsheet.' };
+  }
+  if (file.size > MAX_IMPORT_CHARS) {
+    return {
+      ok: false,
+      message: 'That file is larger than 512 KB. Split it and import the parts.',
+    };
+  }
+  const decoded = base64Text(file.data) ?? file.data;
+  const text = decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded;
+  const problem = pasteProblem(text);
+  return problem === null ? { ok: true, text } : { ok: false, message: problem };
+}

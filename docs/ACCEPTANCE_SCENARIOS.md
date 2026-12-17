@@ -1,6 +1,6 @@
 # Acceptance scenarios (research PDF, section 15)
 
-The master prompt names "the six scenarios in Section 15" as the acceptance suite. The repository
+The original master prompt (now retired) named "the six scenarios in Section 15" as the acceptance suite. The repository
 spec has no numbered Section 15; the research PDF ("Codegeist 2026 — Market-Gap Discovery &
 Winning Product Selection", pages 42–43) lists exactly six _"scenarios beyond the happy path (all
 reproducible from the seed)"_. Those six are used verbatim. The five-minute happy-path demo

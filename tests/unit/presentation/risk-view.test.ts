@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { getRiskQueue } from '../../../src/application/presentation/risk-view';
 import type { RiskQueueView } from '../../../src/application/presentation/risk-view';
 import { SETTING_KEYS } from '../../../src/application/support';
+import { makeWorld } from '../../helpers/fakes';
+import { EDITOR } from '../../helpers/scenario';
 import {
   createDemoWorld,
   DEMO,
@@ -159,5 +161,52 @@ describe('configuration and outages', () => {
       expect(i.dates).toMatch(/→ No forecast$/);
       expect(i.action.kind).toBe('link-work');
     }
+  });
+});
+
+describe('the four state dimensions per item (shared chips)', () => {
+  const items = (v: RiskQueueView) => v.groups.flatMap((g) => g.items);
+
+  it('carries lifecycle, acceptance and Jira with Jira’s own status words', async () => {
+    const v = await queue(await createDemoWorld());
+    const c105 = items(v).find((i) => i.reference === 'C-105');
+    expect(c105).toMatchObject({
+      lifecycle: { label: 'Active' },
+      acceptance: 'Not requested',
+      jira: [{ key: 'PLAT-31', status: 'In Progress' }],
+    });
+    // Unplanned work has nothing linked: an empty list, never an invented key.
+    expect(items(v).find((i) => i.reference === 'C-103')?.jira).toEqual([]);
+  });
+
+  it('keeps the keys and no status when Jira cannot be read', async () => {
+    const d = await createDemoWorld();
+    d.world.deps.facts.read = () => Promise.reject(new Error('Jira down'));
+    const v = await queue(d);
+    expect(
+      items(v)
+        .find((i) => i.reference === 'C-105')
+        ?.jira.map((j) => j.status),
+    ).toEqual([null]);
+  });
+
+  it('a viewer gets the same dimensions and no ARR value', async () => {
+    const v = await queue(await createDemoWorld(), VIEWER);
+    expect(items(v).every((i) => i.arr.kind !== 'value')).toBe(true);
+    expect(JSON.stringify(v)).not.toMatch(/\$\d/);
+  });
+});
+
+describe('a fresh install with no commitments', () => {
+  it('reports zero tracked commitments, so the page can say so instead of "all clear"', async () => {
+    const fresh = makeWorld();
+    const r = await getRiskQueue(fresh.deps, EDITOR);
+    expect(r.ok && r.value.tracked).toBe(0);
+    expect(r.ok && r.value.groups.flatMap((g) => g.items)).toEqual([]);
+  });
+
+  it('counts every commitment, not only the ones in the queue', async () => {
+    const v = await queue(await createDemoWorld());
+    expect(v.tracked).toBeGreaterThanOrEqual(v.groups.flatMap((g) => g.items).length);
   });
 });

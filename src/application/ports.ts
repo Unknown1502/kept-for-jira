@@ -53,7 +53,6 @@ export interface CommitmentFilter {
   readonly customerKey?: string;
   readonly dueFrom?: DateOnly;
   readonly dueTo?: DateOnly;
-  readonly includeSynthetic?: boolean;
 }
 
 export type SortKey = 'dueDate' | 'customerName' | 'riskStatus' | 'updatedAt';
@@ -103,13 +102,8 @@ export interface CommitmentRepository {
   list(filter: CommitmentFilter, page: PageRequest): Promise<Page<Commitment>>;
   /** Keyset pagination over open commitments for the daily sweep. */
   listOpen(afterId: string | null, limit: number): Promise<readonly Commitment[]>;
-  /** Every commitment (genuine or synthetic) holding this C-### reference. */
+  /** Every commitment holding this C-### reference. */
   listByReference(reference: string): Promise<readonly Commitment[]>;
-  /**
-   * Deletes the row only if it is flagged synthetic (the statement itself checks the flag, so a
-   * genuine commitment can never be removed through it). True when a row was deleted.
-   */
-  deleteSynthetic(id: string): Promise<boolean>;
 }
 
 export interface LinkRepository {
@@ -276,6 +270,34 @@ export interface IssueSummary {
   readonly issueType: string;
   readonly statusName: string;
   readonly projectKey: string;
+  /** Display name of the assignee as Jira shows it to the searching user; null when unassigned. */
+  readonly assigneeName: string | null;
+  /** Jira due date (date only), when set. */
+  readonly dueDate: string | null;
+  /** Fix versions with their release dates (date only), when set. */
+  readonly fixVersions: readonly { readonly name: string; readonly releaseDate: string | null }[];
+  /** The parent issue key (for example an epic), when there is one. */
+  readonly parentKey: string | null;
+}
+
+export interface ProjectSummary {
+  readonly key: string;
+  readonly name: string;
+}
+
+/** Lists the Jira projects the *calling user* may browse; Jira's own permissions decide. */
+export interface ProjectDirectory {
+  list(
+    asAccountId: string,
+    query: string,
+    limit: number,
+  ): Promise<
+    | { readonly ok: true; readonly projects: readonly ProjectSummary[] }
+    | {
+        readonly ok: false;
+        readonly reason: 'NOT_FOUND' | 'PERMISSION_DENIED' | 'RATE_LIMITED' | 'FETCH_FAILED';
+      }
+  >;
 }
 
 /** Searches Jira *as the calling user* so only issues that user may see are offered for linking. */
@@ -284,6 +306,8 @@ export interface IssueSearch {
     asAccountId: string,
     query: string,
     limit: number,
+    /** Restrict to one project (validated key), or null for every project the user can browse. */
+    projectKey?: string | null,
   ): Promise<
     | { readonly ok: true; readonly issues: readonly IssueSummary[] }
     | {
@@ -345,6 +369,36 @@ export interface AcceptanceRequestInput {
   readonly dueDate: DateOnly;
   readonly deliveredOn: DateOnly | null;
   readonly customerKey: string;
+}
+
+export interface ServiceDeskSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly projectKey: string;
+}
+
+export interface RequestTypeSummary {
+  readonly id: string;
+  readonly name: string;
+}
+
+type JsmFailure = 'NOT_FOUND' | 'PERMISSION_DENIED' | 'RATE_LIMITED' | 'FETCH_FAILED';
+
+/** Lists JSM service desks and request types *as the calling administrator*. */
+export interface JsmDirectory {
+  listServiceDesks(
+    asAccountId: string,
+  ): Promise<
+    | { readonly ok: true; readonly serviceDesks: readonly ServiceDeskSummary[] }
+    | { readonly ok: false; readonly reason: JsmFailure }
+  >;
+  listRequestTypes(
+    asAccountId: string,
+    serviceDeskId: string,
+  ): Promise<
+    | { readonly ok: true; readonly requestTypes: readonly RequestTypeSummary[] }
+    | { readonly ok: false; readonly reason: JsmFailure }
+  >;
 }
 
 export interface AcceptanceGateway {
@@ -456,6 +510,8 @@ export interface Deps {
   readonly facts: DeliveryFactsProvider;
   readonly issues: IssueDirectory;
   readonly issueSearch: IssueSearch;
+  readonly projects: ProjectDirectory;
+  readonly jsm: JsmDirectory;
   readonly notifier: OwnerNotifier;
   readonly issueProperties: IssuePropertyWriter;
   readonly acceptanceGateway: AcceptanceGateway;
@@ -463,12 +519,53 @@ export interface Deps {
   readonly inbox: EventInbox;
   readonly propertySync: PropertySyncQueue;
   readonly eventResolver: EventResolver;
-  /**
-   * Set only by the local test/preview harness, whose Jira events are simulated, so the UI labels
-   * them as such. Never set by the composition root. (The demo CLOCK is a stored setting that
-   * applies to synthetic records only; see demo-clock.ts.)
-   */
-  readonly simulatedJira?: boolean;
+  readonly automation: AutomationActivityReader;
+}
+
+/** Counts of stored Jira events by type and processing state (never their content). */
+export interface EventActivity {
+  readonly eventType: string;
+  readonly state: InboxState;
+  readonly count: number;
+  readonly lastReceivedAt: IsoInstant | null;
+  readonly lastCompletedAt: IsoInstant | null;
+}
+
+export interface FailureSample {
+  readonly source: 'EVENT' | 'NOTIFICATION';
+  readonly name: string;
+  readonly state: string;
+  readonly errorCode: string | null;
+  readonly attempts: number;
+  readonly at: IsoInstant;
+}
+
+export interface NotificationActivity {
+  readonly sent: number;
+  readonly pending: number;
+  readonly failed: number;
+  readonly lastSentAt: IsoInstant | null;
+}
+
+export interface AcceptanceActivity {
+  readonly pending: number;
+  readonly requested: number;
+  readonly confirmed: number;
+  readonly gapReported: number;
+  readonly requestFailed: number;
+  readonly lastDecisionAt: IsoInstant | null;
+}
+
+export interface AutomationActivity {
+  readonly events: readonly EventActivity[];
+  readonly recentFailures: readonly FailureSample[];
+  readonly notifications: NotificationActivity;
+  readonly acceptances: AcceptanceActivity;
+}
+
+/** Read-only view of what the automations actually did (the Automation Center's evidence). */
+export interface AutomationActivityReader {
+  read(): Promise<AutomationActivity>;
 }
 
 /** Identity comes from the Forge invocation context, never from a request payload. */

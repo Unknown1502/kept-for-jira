@@ -1,4 +1,8 @@
-# Demo scenario: Northwind Analytics
+# Test fixture scenario: Northwind Analytics
+
+> **Not a product feature.** The in-app demo environment, demo clock, seeder and local preview were removed
+> ([ADR 0015](adr/0015-real-product-no-demo-jsm-acceptance-automation-status.md)). This scenario now lives in
+> `tests/helpers` only, as a synthetic fixture for the automated tests. Nothing below can be loaded from the app.
 
 A reproducible, fully synthetic scenario for exploring Kept. An administrator loads it from
 **Settings → Demo environment** and removes it with **Reset demo data**. Design decisions are in

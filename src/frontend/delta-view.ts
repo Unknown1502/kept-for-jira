@@ -24,7 +24,8 @@ export type TrackPiece =
       readonly key: string;
       readonly marker: MarkerKind;
       readonly clamped: 'before' | 'after' | null;
-    };
+    }
+  | { readonly kind: 'tick'; readonly key: string };
 
 export type LabelPiece =
   | { readonly kind: 'space'; readonly key: string; readonly widthPct: number }
@@ -50,7 +51,12 @@ const MARKER_ORDER: Readonly<Record<MarkerKind, number>> = {
   today: 5,
 };
 
-export function trackPieces(g: DeltaGeometry): TrackPiece[] {
+export interface TrackOptions {
+  /** Draw a thin tick at each real month start (the detail page's calendar axis). */
+  readonly ticks?: boolean;
+}
+
+export function trackPieces(g: DeltaGeometry, options: TrackOptions = {}): TrackPiece[] {
   const bar =
     g.bar === null
       ? null
@@ -63,8 +69,15 @@ export function trackPieces(g: DeltaGeometry): TrackPiece[] {
   const markers = g.markers
     .map((m) => ({ ...m, pct: clampPct(m.pct) }))
     .sort((a, b) => a.pct - b.pct || MARKER_ORDER[a.kind] - MARKER_ORDER[b.kind]);
+  const ticks = options.ticks === true ? g.axis.months.map((m) => clampPct(m.pct)) : [];
   const points = [
-    ...new Set([0, 100, ...markers.map((m) => m.pct), ...(bar ? [bar.from, bar.to] : [])]),
+    ...new Set([
+      0,
+      100,
+      ...markers.map((m) => m.pct),
+      ...ticks,
+      ...(bar ? [bar.from, bar.to] : []),
+    ]),
   ].sort((a, b) => a - b);
 
   const out: TrackPiece[] = [];
@@ -74,6 +87,9 @@ export function trackPieces(g: DeltaGeometry): TrackPiece[] {
         out.push({ kind: 'marker', key: `m-${m.kind}`, marker: m.kind, clamped: m.clamped });
       }
     }
+    ticks.forEach((t, n) => {
+      if (t === p) out.push({ kind: 'tick', key: `t-${String(n)}` });
+    });
     const next = points[i + 1];
     if (next === undefined) return;
     const widthPct = Math.round((next - p) * 100) / 100;
@@ -115,9 +131,11 @@ function round2(n: number): number {
 
 /**
  * The month names above the ledger's shared calendar. Each label runs from its tick to the next
- * shown tick; a long axis shows every few months so labels never crowd each other.
+ * shown tick; a long axis shows every few months so labels never crowd each other. A label whose
+ * cell is narrower than `minPct` of the track (a month that starts near the right edge) is left
+ * out, since its text would be cut; the month's tick on the track stays.
  */
-export function monthHeader(months: readonly MonthTick[], maxLabels = 6): LabelPiece[] {
+export function monthHeader(months: readonly MonthTick[], maxLabels = 6, minPct = 0): LabelPiece[] {
   if (months.length === 0) return [];
   const stride = Math.max(1, Math.ceil(months.length / maxLabels));
   const shown = months
@@ -129,6 +147,7 @@ export function monthHeader(months: readonly MonthTick[], maxLabels = 6): LabelP
     const left = Math.max(at, m.pct);
     const next = shown[i + 1]?.pct ?? 100;
     const width = Math.max(0, Math.max(left, next) - left);
+    if (width < minPct) return;
     if (left > at) out.push({ kind: 'space', key: `ms-${String(i)}`, widthPct: round2(left - at) });
     out.push({ kind: 'label', key: `mt-${String(i)}`, text: m.text, widthPct: round2(width) });
     at = left + width;

@@ -34,7 +34,7 @@ describe('C-101 after the version move (demo step 4)', () => {
       'The forecast, Feb 12, 2027, is 12 days after the promised Jan 31, 2027.',
     );
     expect(v.status.risk?.label).toBe('At risk');
-    expect(v.status.evaluated).toBe('Dec 16, 2026 · demo clock · after simulated events');
+    expect(v.status.evaluated).toBe('Dec\u00a016, 2026');
     expect(v.metrics).toMatchObject({
       slack: { figure: '−12 days', words: '12 days late', tone: 'warning' },
       slackLabel: 'Slack',
@@ -58,7 +58,7 @@ describe('C-101 after the version move (demo step 4)', () => {
     const v = await detail(await demoAtStep(3), 'C-101');
     expect(v.why).toMatchObject({
       source: 'PLAT-12 → version 4.2 release date Feb 12, 2027.',
-      evaluated: 'Dec 16, 2026 · demo clock',
+      evaluated: 'Dec 16, 2026',
     });
     expect(v.why?.method).toMatch(/^Explicit dates/);
     expect(v.why?.notUsed).toMatch(/^Throughput forecast/);
@@ -69,17 +69,17 @@ describe('C-101 after the version move (demo step 4)', () => {
     });
   });
 
-  it('the timeline shows the simulated Jira change and the recalculation, labelled by provenance', async () => {
+  it('the timeline shows the Jira change and the recalculation, labelled by provenance', async () => {
     const v = await detail(await demoAtStep(3), 'C-101');
     const titles = v.timeline.map((t) => t.title);
-    expect(titles[0]).toBe('Created by the demo seeder');
+    expect(titles[0]).toBe('Created');
     expect(titles).toContain('Linked to PLAT-12 (primary)');
     const jira = v.timeline.find((t) => t.title === 'Jira: version 4.2 release date changed');
     expect(jira).toMatchObject({
       actorType: 'jira-event',
-      actor: 'Jira version event (simulated)',
+      actor: 'Jira version event',
       actorIsAccount: false,
-      provenance: 'Observed in Jira · simulated',
+      provenance: 'Observed in Jira',
       before: 'Jan 15, 2027',
       after: 'Feb 12, 2027',
     });

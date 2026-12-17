@@ -183,7 +183,11 @@ describe('the issue-panel modules contain no write path (static guard)', () => {
       'recomputeCommitment',
       'syncIssueProperty',
       'ledger-service',
-      'acceptance',
+      // The panel may READ a promise's acceptance state (getByCommitmentCycle) for its chip; it may
+      // not import the writers or create/transition one.
+      'acceptance-service',
+      'acceptance-request',
+      '.createIfAbsent',
       'settings-service',
       '.insert(',
       '.update(',
@@ -240,5 +244,123 @@ describe('the issue-panel modules contain no write path (static guard)', () => {
     expect(src).toContain("callApi<IssueContextView>('getIssueContext')");
     expect(src).toContain("'simulateSlip', { delayDays: days }");
     expect(src).not.toMatch(/issueKey\s*:|issueId\s*:/);
+  });
+});
+
+describe('simulateCommitmentSlip (the Proof Inspector what-if on the global page)', () => {
+  async function withCommitment(): Promise<{ w: FakeWorld; id: string }> {
+    const w = await world12();
+    const list = await call(w, EDITOR.accountId, 'getLedgerView', {}, null);
+    if (!list.ok) throw new Error('fixture');
+    const id = (list.data as { rows: { id: string }[] }).rows[0]?.id;
+    if (id === undefined) throw new Error('fixture row');
+    return { w, id };
+  }
+
+  it('moves the commitment’s own linked work, nothing is stored, and the result is marked NOT_SAVED', async () => {
+    const { w, id } = await withCommitment();
+    const before = JSON.stringify(
+      await call(w, EDITOR.accountId, 'getCommitmentView', { id }, null),
+    );
+    const r = await call(
+      w,
+      EDITOR.accountId,
+      'simulateCommitmentSlip',
+      { id, delayDays: 28 },
+      null,
+    );
+    expect(r).toMatchObject({ ok: true, data: { simulation: 'NOT_SAVED', issueKey: 'PLAT-12' } });
+    const after = JSON.stringify(
+      await call(w, EDITOR.accountId, 'getCommitmentView', { id }, null),
+    );
+    expect(after).toBe(before);
+  });
+
+  it('ignores a forged host and a forged issue in the payload: the issue is the commitment’s own link', async () => {
+    const { w, id } = await withCommitment();
+    const r = await call(
+      w,
+      EDITOR.accountId,
+      'simulateCommitmentSlip',
+      { id, delayDays: 7, issueKey: 'PLAT-20', issueId: '10020' },
+      { issueId: '10020', issueKey: 'PLAT-20' },
+    );
+    expect(r).toMatchObject({ ok: true, data: { issueKey: 'PLAT-12' } });
+  });
+
+  it('as a viewer carries no ARR at all', async () => {
+    const { w, id } = await withCommitment();
+    const r = await call(
+      w,
+      VIEWER.accountId,
+      'simulateCommitmentSlip',
+      { id, delayDays: 14 },
+      null,
+    );
+    expect(r.ok).toBe(true);
+    const json = JSON.stringify(r);
+    expect(json).not.toMatch(/"arr"|arrText|\$\d|24000000/);
+  });
+
+  it('as an editor does carry ARR (so the viewer check above is not vacuous)', async () => {
+    const { w, id } = await withCommitment();
+    const r = await call(
+      w,
+      EDITOR.accountId,
+      'simulateCommitmentSlip',
+      { id, delayDays: 14 },
+      null,
+    );
+    expect(JSON.stringify(r)).toMatch(/arrText/);
+  });
+
+  it('refuses an unknown commitment, a commitment with no linked work, and a bad delay', async () => {
+    const { w, id } = await withCommitment();
+    expect(
+      await call(w, EDITOR.accountId, 'simulateCommitmentSlip', { id: 'nope', delayDays: 7 }, null),
+    ).toMatchObject({ ok: false });
+    expect(
+      await call(w, EDITOR.accountId, 'simulateCommitmentSlip', { id, delayDays: 'x' }, null),
+    ).toMatchObject({ ok: false, error: { field: 'delayDays' } });
+    const bare = await createCommitment(w.deps, EDITOR, {
+      customerName: 'Initech',
+      title: 'No work yet',
+      dueDate: '2027-03-01',
+      ownerAccountId: 'acct-owner-1',
+    });
+    if (!bare.ok) throw new Error('fixture');
+    expect(
+      await call(
+        w,
+        EDITOR.accountId,
+        'simulateCommitmentSlip',
+        { id: bare.value.id, delayDays: 7 },
+        null,
+      ),
+    ).toMatchObject({ ok: false, error: { field: 'commitment' } });
+  });
+});
+
+describe('the four state dimensions on the issue panel', () => {
+  it('carries lifecycle, acceptance and the linked work with Jira’s status words', async () => {
+    const w = await world12();
+    const r = await call(w, EDITOR.accountId, 'getIssueContext', {}, HOST);
+    if (!r.ok) throw new Error('fixture');
+    const row = (r.data as { commitments: Record<string, unknown>[] }).commitments[0];
+    expect(row).toMatchObject({
+      lifecycle: { label: 'Active' },
+      acceptance: 'Not requested',
+    });
+    expect((row as { jira: { key: string }[] }).jira.map((j) => j.key)).toEqual(['PLAT-12']);
+  });
+
+  it('a viewer gets the dimensions and still no ARR', async () => {
+    const w = await world12();
+    const r = await call(w, VIEWER.accountId, 'getIssueContext', {}, HOST);
+    if (!r.ok) throw new Error('fixture');
+    const row = (r.data as { commitments: Record<string, unknown>[] }).commitments[0];
+    expect(row).toHaveProperty('acceptance');
+    expect(row).not.toHaveProperty('arr');
+    expect(row).not.toHaveProperty('arrText');
   });
 });

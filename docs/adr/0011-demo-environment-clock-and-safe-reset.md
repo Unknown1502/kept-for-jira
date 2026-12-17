@@ -1,6 +1,6 @@
 # ADR 0011 — Demo environment: synthetic ownership, labelled demo clock, safe reset
 
-Status: accepted (2026-12-13).
+Status: superseded by [ADR 0015](0015-real-product-no-demo-jsm-acceptance-automation-status.md) (2026-12-17). The demo environment, clock and reset described here were removed from the app; the text below is history.
 
 ## Context
 

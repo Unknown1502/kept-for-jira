@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildSearchJql,
   createJiraIssueDirectory,
+  createJiraProjectDirectory,
   createJiraPropertyWriter,
   KEPT_PROPERTY_KEY,
   toPropertyValue,
@@ -100,6 +101,10 @@ describe('issue search', () => {
           issueType: 'Epic',
           statusName: 'In Progress',
           projectKey: 'PLAT',
+          assigneeName: null,
+          dueDate: null,
+          fixVersions: [],
+          parentKey: null,
         },
       ],
     });
@@ -183,5 +188,135 @@ describe('derived issue property writer', () => {
     h.propertyResponse = () => (n++ === 0 ? status(503, 1) : status(200));
     await createJiraPropertyWriter({ gateway: h, sleep }).write('10001', value);
     expect(h.calls).toHaveLength(2);
+  });
+});
+
+describe('project discovery (as the invoking user)', () => {
+  const projects = (g: FakeGateway, invoker = 'acct-1') =>
+    createJiraProjectDirectory({ gateway: g, invokerAccountId: invoker, sleep, logger });
+
+  it('lists the projects Jira returns, with key and name, as the user', async () => {
+    const g = new FakeGateway();
+    g.projectSearches.push(() =>
+      ok({
+        values: [
+          { key: 'PLAT', name: 'Platform' },
+          { key: 'bad key', name: 'Ignored: not a valid project key' },
+          { key: 'WEB', name: 'Website' },
+        ],
+      }),
+    );
+    const r = await projects(g).list('acct-1', ' pla ', 30);
+    expect(r).toEqual({
+      ok: true,
+      projects: [
+        { key: 'PLAT', name: 'Platform' },
+        { key: 'WEB', name: 'Website' },
+      ],
+    });
+    expect(g.calls[0]).toMatchObject({
+      op: 'searchProjects',
+      actor: 'user',
+      detail: { query: 'pla', startAt: 0, maxResults: 30 },
+    });
+  });
+
+  it('refuses another account without calling Jira, and maps failures', async () => {
+    const g = new FakeGateway();
+    expect(await projects(g).list('acct-OTHER', '', 10)).toEqual({
+      ok: false,
+      reason: 'FETCH_FAILED',
+    });
+    expect(g.calls).toHaveLength(0);
+    g.projectSearches.push(() => status(403));
+    expect(await projects(g).list('acct-1', '', 10)).toEqual({
+      ok: false,
+      reason: 'PERMISSION_DENIED',
+    });
+    g.projectSearches.push(() => ok({ nope: true }));
+    expect(await projects(g).list('acct-1', '', 10)).toEqual({ ok: false, reason: 'FETCH_FAILED' });
+  });
+});
+
+describe('project-scoped issue search and the fields it reads', () => {
+  it('scopes JQL to a validated project key and lists newest first when no text is given', () => {
+    expect(buildSearchJql('checkout', 'PLAT')).toBe(
+      'project = "PLAT" AND summary ~ "checkout" ORDER BY updated DESC',
+    );
+    expect(buildSearchJql('plat-12', 'PLAT')).toBe('project = "PLAT" AND key = "PLAT-12"');
+    expect(buildSearchJql('', 'PLAT')).toBe('project = "PLAT" ORDER BY updated DESC');
+    // an unusable key never reaches JQL
+    expect(buildSearchJql('x y', 'plat" OR 1=1')).toBe('summary ~ "x y" ORDER BY updated DESC');
+  });
+
+  it('maps assignee, due date, fix versions and parent, and drops malformed values', async () => {
+    const g = new FakeGateway();
+    g.searches.push(() =>
+      ok({
+        issues: [
+          {
+            id: '10001',
+            key: 'PLAT-12',
+            fields: {
+              summary: 'Scheduled reports',
+              issuetype: { name: 'Epic' },
+              status: { name: 'In Progress' },
+              project: { key: 'PLAT' },
+              assignee: { displayName: 'Sam Rivera' },
+              duedate: '2027-01-31',
+              fixVersions: [
+                { name: '4.2', releaseDate: '2027-02-12' },
+                { name: '4.3', releaseDate: 'next week' },
+                { releaseDate: '2027-03-01' },
+              ],
+              parent: { key: 'PLAT-1' },
+            },
+          },
+          { id: '10002', key: 'PLAT-13', fields: { summary: 'Bare', duedate: 'soon' } },
+        ],
+      }),
+    );
+    const r = await directory(g).search('acct-1', 'report', 10, 'PLAT');
+    expect(r.ok && r.issues).toEqual([
+      {
+        issueId: '10001',
+        issueKey: 'PLAT-12',
+        summary: 'Scheduled reports',
+        issueType: 'Epic',
+        statusName: 'In Progress',
+        projectKey: 'PLAT',
+        assigneeName: 'Sam Rivera',
+        dueDate: '2027-01-31',
+        fixVersions: [
+          { name: '4.2', releaseDate: '2027-02-12' },
+          { name: '4.3', releaseDate: null },
+        ],
+        parentKey: 'PLAT-1',
+      },
+      {
+        issueId: '10002',
+        issueKey: 'PLAT-13',
+        summary: 'Bare',
+        issueType: 'Issue',
+        statusName: 'Unknown',
+        projectKey: '',
+        assigneeName: null,
+        dueDate: null,
+        fixVersions: [],
+        parentKey: null,
+      },
+    ]);
+    expect(g.calls[0]).toMatchObject({
+      op: 'search',
+      actor: 'user',
+      arg: 'project = "PLAT" AND summary ~ "report" ORDER BY updated DESC',
+    });
+  });
+
+  it('rejects a malformed project key without calling Jira', async () => {
+    const g = new FakeGateway();
+    const r = await directory(g).search('acct-1', 'x', 10, 'plat" OR 1=1');
+    expect(r).toEqual({ ok: false, reason: 'FETCH_FAILED' });
+    expect(g.calls).toHaveLength(0);
   });
 });

@@ -130,7 +130,8 @@ export function forecastSource(l: Loaded): string | null {
     }
   }
   if (l.links.length === 0) return null;
-  if (l.latest?.status === 'UNKNOWN') return null;
+  // Nothing is in progress once the work is delivered or the promise is resolved.
+  if (l.latest?.status === 'UNKNOWN' || l.latest?.status === 'DELIVERED') return null;
   return 'In progress, no dates';
 }
 

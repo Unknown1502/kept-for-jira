@@ -6,11 +6,11 @@
  * accounts the UI shows as "Not in source"; C-102 has no ARR; request keys are never displayed.
  */
 import { ingestJiraEvent, processQueueMessage } from '../../src/application/event-pipeline';
-import { loadDemoData } from '../../src/application/demo-environment';
-import type { DemoLoadResult } from '../../src/application/demo-environment';
+import { addLink } from '../../src/application/ledger-service';
+import { VENDOR_NAME_KEY } from '../../src/application/presentation/portal-view';
 import type { CommitmentLink } from '../../src/application/ports';
 import { recomputeCommitment } from '../../src/application/recompute';
-import { demoCommitmentId } from '../../src/application/seed';
+import { DEMO_ROWS, DEMO_VENDOR_NAME, demoCommitmentId, seedDemoScenario } from './seed';
 import { checkTransition } from '../../src/application/workflow-guard';
 import type { TransitionCheck } from '../../src/application/workflow-guard';
 import type { LinkedIssueFact } from '../../src/domain/forecast/forecast.types';
@@ -53,8 +53,6 @@ export interface DemoJira {
 export interface DemoWorld {
   readonly world: FakeWorld;
   readonly jira: DemoJira;
-  /** What the administrator's Load demo data returned. */
-  readonly loaded: DemoLoadResult;
   /** The last simulated-event message, for the live region. */
   log: string[];
 }
@@ -64,16 +62,12 @@ function plat12(release: string): LinkedIssueFact {
 }
 
 export interface DemoWorldOptions {
-  /**
-   * The REAL calendar day of the fake clock. Defaults to the demo date; isolation tests move it
-   * away to prove synthetic rows follow the demo clock and nothing else does.
-   */
+  /** The calendar day of the fake clock. Defaults to the oracle date, 2026-12-16. */
   readonly realDay?: string;
 }
 
 export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<DemoWorld> {
   const world = makeWorld({ clock: makeClock(options.realDay ?? DEMO_DAY, '09:00:00') });
-  (world.deps as { simulatedJira?: boolean }).simulatedJira = true;
   world.editors.clear();
   world.editors.add(DEMO.editor);
   world.editors.add(DEMO.admin);
@@ -126,18 +120,30 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     },
   };
 
-  // The administrator's Load demo data (Settings > Demo environment), with the owners the source
-  // names (C-101: the Acme CSM); the others are "Not in source".
-  const loaded = await loadDemoData(
-    world.deps,
-    { accountId: DEMO.admin },
-    { ownerAccountId: DEMO.ownerNotInSource, owners: { 'C-101': DEMO.acmeCsm } },
-  );
-  if (!loaded.ok) throw new Error(`demo seed: ${loaded.error.message}`);
-  if (loaded.value.outcome !== 'LOADED') throw new Error(loaded.value.messages.join('; '));
+  // Test fixture only: the Northwind rows are created, linked and evaluated here. Nothing in the
+  // shipped app can do this (there is no demo loader, seeder or demo clock in production).
+  const admin = { accountId: DEMO.admin };
+  await world.deps.settings.set(VENDOR_NAME_KEY, DEMO_VENDOR_NAME, DEMO.admin, world.clock.now());
+  const seeded = await seedDemoScenario(world.deps, admin, DEMO.ownerNotInSource, {
+    'C-101': DEMO.acmeCsm,
+  });
+  if (!seeded.ok) throw new Error(`demo seed: ${seeded.error.message}`);
+  for (const row of DEMO_ROWS) {
+    const id = demoCommitmentId(row.ref, 0);
+    if (row.issueKey !== null) {
+      const linked = await addLink(world.deps, admin, id, row.issueKey, 'PRIMARY');
+      if (!linked.ok) throw new Error(`demo link: ${linked.error.message}`);
+    }
+    const r = await recomputeCommitment(world.deps, {
+      commitmentId: id,
+      trigger: 'demo_load',
+      correlationId: `fixture-${row.ref}`,
+    });
+    if (!r.ok) throw new Error(`demo evaluate: ${r.error.message}`);
+  }
   world.sentNotifications.length = 0;
   world.queued.length = 0;
-  return { world, jira, loaded: loaded.value, log: [] };
+  return { world, jira, log: [] };
 }
 
 async function runEvent(

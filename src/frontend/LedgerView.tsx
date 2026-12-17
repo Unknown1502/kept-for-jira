@@ -1,32 +1,21 @@
-import {
-  Box,
-  Button,
-  EmptyState,
-  Heading,
-  Inline,
-  Label,
-  SectionMessage,
-  Select,
-  Spinner,
-  Stack,
-  Text,
-  Textfield,
-  xcss,
-} from '@forge/react';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { LedgerView as LedgerModel } from '../application/presentation/ledger-view';
 import { callApi } from './api';
-import { LedgerRows } from './LedgerRows';
-import { fullWidth } from './layout';
-import { ErrorBanner, eventText, Loading } from './parts';
-import type { TextEvent } from './parts';
+import { selectedRow } from './horizon-view';
+import { BUILT_IN_VIEWS, activeFilters, activeView } from './ledger-filters';
+import { HorizonMatrix } from './Matrix';
+import { ProofInspector } from './ProofInspector';
+import { SetupGuide } from './SetupGuide';
+import { Banner, Btn, Dialog, ErrorBanner, Loading, Spinner, valueOf } from './ui';
 import { useDebounced } from './use-debounced';
+import { useMedia } from './use-media';
 import { useRemote } from './use-remote';
 import {
   DEFAULT_QUERY,
   DUE_OPTIONS,
+  LINKED_OPTIONS,
   isFiltered,
   ledgerEmpty,
   pageRange,
@@ -42,19 +31,26 @@ interface Props {
   readonly onOpen: (id: string) => void;
   readonly onCreate: () => void;
   readonly onImport: () => void;
+  /** Setup steps that leave the ledger (settings, automation) are handled by the app shell. */
+  readonly onSetup: (target: 'settings' | 'automation') => void;
 }
-
-const field = xcss({ width: '100%', minWidth: '0px' });
-const fieldWide = xcss({ width: '100%', maxWidth: '240px', minWidth: '0px' });
 
 const SEARCH_DELAY_MS = 300;
 
-export function LedgerView({ isEditor, onOpen, onCreate, onImport }: Props): ReactNode {
+/** Who is looking: the role decides whether ARR and the editing actions are shown. */
+function RolePill({ canEdit }: { canEdit: boolean }): ReactNode {
+  return <span className="clock">{`Role: ${canEdit ? 'Editor' : 'Viewer'}`}</span>;
+}
+
+export function LedgerView({ isEditor, onOpen, onCreate, onImport, onSetup }: Props): ReactNode {
   const [query, setQuery] = useState(DEFAULT_QUERY);
   const [searchText, setSearchText] = useState('');
-  // Remounts the search box when the filters are cleared (UI Kit text fields are uncontrolled).
-  const [resetCount, setResetCount] = useState(0);
   const settled = useDebounced(searchText, SEARCH_DELAY_MS).trim();
+  // The row the Proof Inspector shows. Null means "the first (most urgent) row".
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Below 1100px the inspector opens as a dialog instead of docking beside the matrix.
+  const docked = useMedia('(min-width: 1100px)');
+  const [sheetOpen, setSheetOpen] = useState(false);
 
   useEffect(() => {
     setQuery((q) => (q.search === settled ? q : patchQuery(q, { search: settled })));
@@ -68,166 +64,249 @@ export function LedgerView({ isEditor, onOpen, onCreate, onImport }: Props): Rea
 
   const clearFilters = (): void => {
     setSearchText('');
-    setResetCount((n) => n + 1);
     setQuery(DEFAULT_QUERY);
   };
 
   if (view === null) {
     return (
-      <Stack space="space.200">
-        <Heading size="large">Commitments</Heading>
+      <div className="stack">
+        <h1>Commitments Ledger</h1>
         {remote.error !== null ? (
           <ErrorBanner error={remote.error} onRetry={remote.reload} />
         ) : (
           <Loading label="Loading commitments" />
         )}
-      </Stack>
+      </div>
     );
   }
 
   const canEdit = view.canEdit || isEditor;
   const empty = ledgerEmpty({ total: view.total, matching: view.matching, canEdit: view.canEdit });
   const filtered = isFiltered(query);
+  const currentView = activeView(query);
+  const chips = activeFilters(query);
+  const selected = selectedRow(view.rows, selectedId);
   const sorts = sortOptions(view.arrVisible);
-  const customerOptions = [
-    { label: 'All customers', value: '' },
-    ...view.customers.map((c) => ({ label: c, value: c })),
-  ];
   const range = pageRange({
     page: view.page,
     pageSize: view.pageSize,
     matching: view.matching,
     shown: view.rows.length,
   });
+  const inspector = (inSheet: boolean): ReactNode =>
+    selected === null ? null : (
+      <ProofInspector
+        key={selected.id}
+        row={selected}
+        isEditor={canEdit}
+        onOpenDossier={(id) => {
+          if (inSheet) setSheetOpen(false);
+          onOpen(id);
+        }}
+        onChanged={remote.reload}
+      />
+    );
 
   return (
-    <Stack space="space.200">
-      <Inline space="space.200" alignBlock="start" spread="space-between" shouldWrap>
-        <Stack space="space.050">
-          <Heading size="large">Commitments</Heading>
-          <Text color="color.text.subtle">
-            Every customer promise, connected to the work that delivers it.
-          </Text>
-        </Stack>
-        <Inline space="space.100" alignBlock="center" shouldWrap>
-          {canEdit ? (
-            <Button appearance="primary" onClick={onCreate}>
-              New commitment
-            </Button>
-          ) : null}
-          {canEdit ? <Button onClick={onImport}>Import CSV</Button> : null}
-          <Button isDisabled={remote.loading} onClick={remote.reload}>
-            Refresh
-          </Button>
-          {remote.loading ? <Spinner size="small" label="Refreshing" /> : null}
-        </Inline>
-      </Inline>
+    <div className="stack-lg">
+      <header className="row-between">
+        <div className="stack-sm" style={{ gap: 2 }}>
+          <h1>Commitments Ledger</h1>
+          <p className="sub">
+            {`${String(view.total)} ${view.total === 1 ? 'commitment' : 'commitments'} · Forecasts from Jira data · ${sorts.find((o) => o.value === query.sort)?.label ?? 'Sorted'}`}
+          </p>
+        </div>
+        <div className="stack-sm" style={{ alignItems: 'flex-end' }}>
+          <RolePill canEdit={canEdit} />
+          <div className="row">
+            {canEdit ? (
+              <Btn kind="primary" onClick={onCreate}>
+                New commitment
+              </Btn>
+            ) : null}
+            {canEdit ? <Btn onClick={onImport}>Import CSV</Btn> : null}
+            <Btn disabled={remote.loading} onClick={remote.reload}>
+              Refresh
+            </Btn>
+            {remote.loading ? <Spinner label="Refreshing" /> : null}
+          </div>
+        </div>
+      </header>
+
+      <SetupGuide
+        refreshKey={String(view.total)}
+        onAct={(target) => {
+          if (target === 'create') onCreate();
+          else if (target === 'settings' || target === 'automation') onSetup(target);
+          else if (target === 'unlinked') {
+            setSearchText('');
+            setQuery(BUILT_IN_VIEWS.find((v) => v.id === 'unlinked')?.query ?? DEFAULT_QUERY);
+          } else clearFilters();
+        }}
+      />
 
       {remote.error !== null ? (
-        <SectionMessage appearance="warning" title="Could not refresh">
-          <Stack space="space.100">
-            <Text>{retainedNotice(remote.loadedAt ?? 'earlier')}</Text>
-            <Box>
-              <Button onClick={remote.reload}>Try again</Button>
-            </Box>
-          </Stack>
-        </SectionMessage>
+        <Banner appearance="warning" title="Could not refresh">
+          <div className="row">
+            <span>{retainedNotice(remote.loadedAt ?? 'earlier')}</span>
+            <Btn onClick={remote.reload}>Try again</Btn>
+          </div>
+        </Banner>
       ) : null}
 
-      <Stack space="space.050">
-        <Inline space="space.0" shouldWrap alignBlock="center">
+      <div className="stack-sm summary">
+        <p>
           {sentenceSegments(view.sentence).map((p) =>
             p.bucket === undefined ? (
-              <Text key={p.key}>{p.text}</Text>
+              <span key={p.key}>{p.text}</span>
             ) : (
-              <Button
+              <Btn
                 key={p.key}
-                appearance="subtle"
-                spacing="none"
+                kind="link"
                 onClick={() => {
                   setQuery((q) => patchQuery(q, { bucket: p.bucket ?? 'ALL' }));
                 }}
               >
                 {p.text}
-              </Button>
+              </Btn>
             ),
           )}
-        </Inline>
-        <Text size="small" color="color.text.subtle">
-          {statsLine(view.stats)}
-        </Text>
-      </Stack>
+        </p>
+        <p className="muted sm">{statsLine(view.stats)}</p>
+      </div>
 
       {empty?.kind === 'none' ? null : (
-        <>
-          <Inline space="space.100" shouldWrap>
+        <div className="stack-sm">
+          <div className="seg" role="group" aria-label="Views">
+            {BUILT_IN_VIEWS.map((v) => (
+              <Btn
+                key={v.id}
+                pressed={currentView?.id === v.id}
+                onClick={() => {
+                  setSearchText('');
+                  setQuery(v.query);
+                }}
+              >
+                {v.label}
+              </Btn>
+            ))}
+          </div>
+          <div className="seg" role="group" aria-label="Filter by forecast risk">
             {view.chips.map((chip) => (
-              <Button
+              <Btn
                 key={chip.bucket}
-                isSelected={chip.selected}
+                pressed={chip.selected}
                 onClick={() => {
                   setQuery((q) => patchQuery(q, { bucket: chip.bucket }));
                 }}
               >
-                {`${chip.label} ${String(chip.count)}`}
-              </Button>
+                {`${chip.label} `}
+                <span className="count">{String(chip.count)}</span>
+              </Btn>
             ))}
-          </Inline>
-
-          <Inline space="space.150" alignBlock="end" shouldWrap>
-            <Box xcss={fieldWide}>
-              <Label labelFor="ledger-search">Search commitments or customers</Label>
-              <Textfield
-                key={resetCount}
+          </div>
+          <div className="filters">
+            <div className="field" style={{ flexBasis: 220 }}>
+              <label htmlFor="ledger-search">Search commitments or customers</label>
+              <input
                 id="ledger-search"
-                defaultValue={searchText}
+                className="input"
+                type="search"
+                value={searchText}
                 placeholder="Reference, title or customer"
-                onChange={(e: TextEvent) => {
-                  setSearchText(eventText(e));
+                onChange={(e) => {
+                  setSearchText(valueOf(e));
                 }}
               />
-            </Box>
-            <Box xcss={fieldWide}>
-              <Label labelFor="ledger-customer">Customer</Label>
-              <Select
-                inputId="ledger-customer"
-                options={customerOptions}
-                value={
-                  customerOptions.find((o) => o.value === (query.customer ?? '')) ??
-                  customerOptions[0]
-                }
-                onChange={(o: { value: string } | null) => {
-                  setQuery((q) =>
-                    patchQuery(q, { customer: o === null || o.value === '' ? null : o.value }),
-                  );
+            </div>
+            <div className="field">
+              <label htmlFor="ledger-customer">Customer</label>
+              <select
+                id="ledger-customer"
+                className="select"
+                value={query.customer ?? ''}
+                onChange={(e) => {
+                  const v = valueOf(e);
+                  setQuery((q) => patchQuery(q, { customer: v === '' ? null : v }));
                 }}
-              />
-            </Box>
-            <Box xcss={fieldWide}>
-              <Label labelFor="ledger-due">Contract date</Label>
-              <Select
-                inputId="ledger-due"
-                options={[...DUE_OPTIONS]}
-                value={DUE_OPTIONS.find((o) => o.value === query.due) ?? DUE_OPTIONS[0]}
-                onChange={(o: { value: string } | null) => {
-                  const next = DUE_OPTIONS.find((d) => d.value === o?.value);
+              >
+                <option value="">All customers</option>
+                {view.customers.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="ledger-due">Contract date</label>
+              <select
+                id="ledger-due"
+                className="select"
+                value={query.due}
+                onChange={(e) => {
+                  const next = DUE_OPTIONS.find((d) => d.value === valueOf(e));
                   if (next !== undefined) setQuery((q) => patchQuery(q, { due: next.value }));
                 }}
-              />
-            </Box>
-            <Box xcss={fieldWide}>
-              <Label labelFor="ledger-sort">Sort by</Label>
-              <Select
-                inputId="ledger-sort"
-                options={[...sorts]}
-                value={sorts.find((o) => o.value === query.sort) ?? sorts[0]}
-                onChange={(o: { value: string } | null) => {
-                  const next = sorts.find((s) => s.value === o?.value);
+              >
+                {DUE_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="ledger-linked">Jira work</label>
+              <select
+                id="ledger-linked"
+                className="select"
+                value={query.linked}
+                onChange={(e) => {
+                  const next = LINKED_OPTIONS.find((o) => o.value === valueOf(e));
+                  if (next !== undefined) setQuery((q) => patchQuery(q, { linked: next.value }));
+                }}
+              >
+                {LINKED_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="ledger-owner">Owner</label>
+              <select
+                id="ledger-owner"
+                className="select"
+                value={query.owner}
+                onChange={(e) => {
+                  setQuery((q) => patchQuery(q, { owner: valueOf(e) === 'ME' ? 'ME' : 'ANY' }));
+                }}
+              >
+                <option value="ANY">Anyone</option>
+                <option value="ME">Me</option>
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="ledger-sort">Sort by</label>
+              <select
+                id="ledger-sort"
+                className="select"
+                value={query.sort}
+                onChange={(e) => {
+                  const next = sorts.find((s) => s.value === valueOf(e));
                   if (next !== undefined) setQuery((q) => patchQuery(q, { sort: next.value }));
                 }}
-              />
-            </Box>
-            <Button
+              >
+                {sorts.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Btn
               onClick={() => {
                 setQuery((q) =>
                   patchQuery(q, { direction: q.direction === 'asc' ? 'desc' : 'asc' }),
@@ -235,69 +314,123 @@ export function LedgerView({ isEditor, onOpen, onCreate, onImport }: Props): Rea
               }}
             >
               {query.direction === 'asc' ? 'Order: ascending' : 'Order: descending'}
-            </Button>
+            </Btn>
             {filtered ? (
-              <Button appearance="subtle" onClick={clearFilters}>
+              <Btn kind="subtle" onClick={clearFilters}>
                 Clear filters
-              </Button>
+              </Btn>
             ) : null}
-          </Inline>
-        </>
+          </div>
+          {chips.length > 0 ? (
+            <div className="seg" role="group" aria-label="Active filters">
+              {chips.map((c) => (
+                <button
+                  key={c.key}
+                  type="button"
+                  className="chip-x"
+                  aria-label={`Remove filter: ${c.label}`}
+                  onClick={() => {
+                    if (c.key === 'search') setSearchText('');
+                    setQuery((q) => patchQuery(q, c.clear));
+                  }}
+                >
+                  {c.label}
+                  <span aria-hidden="true"> ✕</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
       )}
 
-      <Box role="status" xcss={field}>
-        <Text size="small" color="color.text.subtle">
-          {range}
-        </Text>
-      </Box>
+      <p className="muted sm" role="status">
+        {range}
+      </p>
 
       {empty !== null ? (
-        <EmptyState
-          header={empty.header}
-          description={empty.description}
-          primaryAction={
-            empty.kind === 'no-match' ? (
-              <Button onClick={clearFilters}>Clear filters</Button>
+        <div className="card">
+          <div className="card-b stack-sm" style={{ alignItems: 'flex-start' }}>
+            <h2>{empty.header}</h2>
+            <p className="muted">{empty.description}</p>
+            {empty.kind === 'no-match' ? (
+              <Btn onClick={clearFilters}>Clear filters</Btn>
             ) : canEdit ? (
-              <Button appearance="primary" onClick={onCreate}>
+              <Btn kind="primary" onClick={onCreate}>
                 New commitment
-              </Button>
-            ) : undefined
-          }
-        />
+              </Btn>
+            ) : null}
+          </div>
+        </div>
       ) : (
-        <Box xcss={fullWidth}>
-          <LedgerRows view={view} onOpen={onOpen} />
-        </Box>
+        <div className="split">
+          <div className="stack">
+            <HorizonMatrix view={view} selectedId={selected?.id ?? ''} onSelect={setSelectedId} />
+            {selected !== null && !docked ? (
+              <div className="dock-bar row" style={{ display: 'flex' }}>
+                <span className="muted">{`Selected: ${selected.reference} ${selected.customerName}`}</span>
+                <Btn
+                  kind="primary"
+                  onClick={() => {
+                    setSheetOpen(true);
+                  }}
+                >
+                  Open Proof Inspector
+                </Btn>
+              </div>
+            ) : null}
+          </div>
+          {docked && selected !== null ? <aside className="dock">{inspector(false)}</aside> : null}
+        </div>
       )}
 
+      {sheetOpen && !docked && selected !== null ? (
+        <Dialog
+          wide
+          title={`Proof Inspector: ${selected.reference}`}
+          onClose={() => {
+            setSheetOpen(false);
+          }}
+          footer={
+            <Btn
+              onClick={() => {
+                setSheetOpen(false);
+              }}
+            >
+              Close
+            </Btn>
+          }
+        >
+          {inspector(true)}
+        </Dialog>
+      ) : null}
+
       {view.truncated ? (
-        <Text size="small" color="color.text.subtle">
+        <p className="muted sm">
           Only the first records are shown. Narrow the filters to see the rest.
-        </Text>
+        </p>
       ) : null}
 
       {view.pageCount > 1 ? (
-        <Inline space="space.100" alignBlock="center" shouldWrap>
-          <Button
-            isDisabled={view.page <= 1 || remote.loading}
+        <div className="row">
+          <Btn
+            disabled={view.page <= 1 || remote.loading}
             onClick={() => {
               setQuery((q) => patchQuery(q, { page: Math.max(1, view.page - 1) }));
             }}
           >
             Previous page
-          </Button>
-          <Text>{`Page ${String(view.page)} of ${String(view.pageCount)}`}</Text>
-          <Button
-            isDisabled={view.page >= view.pageCount || remote.loading}
+          </Btn>
+          <span>{`Page ${String(view.page)} of ${String(view.pageCount)}`}</span>
+          <Btn
+            disabled={view.page >= view.pageCount || remote.loading}
             onClick={() => {
               setQuery((q) => patchQuery(q, { page: Math.min(view.pageCount, view.page + 1) }));
             }}
           >
             Next page
-          </Button>
-        </Inline>
+          </Btn>
+        </div>
       ) : null}
-    </Stack>
+    </div>
   );
 }

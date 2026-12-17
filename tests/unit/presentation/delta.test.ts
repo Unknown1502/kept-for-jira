@@ -369,7 +369,7 @@ describe('consequence threshold', () => {
   });
 });
 
-describe('label placement at 300 / 600 / 900 px', () => {
+describe('label placement per layout band', () => {
   const geometry = fullDelta(C101_AFTER);
   const candidates = fullDeltaLabels(C101_AFTER, geometry, null, '');
 
@@ -407,9 +407,9 @@ describe('label placement at 300 / 600 / 900 px', () => {
     ]);
   });
 
-  it('900 and 600 px: every label fits with its full wording', () => {
+  it('wide and extra wide tracks: every label fits with its full wording', () => {
     const layouts = labelLayouts(candidates);
-    for (const width of ['wide', 'medium'] as const) {
+    for (const width of ['xwide', 'wide'] as const) {
       const rows = layouts[width];
       assertValid(rows, LABEL_WIDTHS[width], candidates);
       expect(rows.dropped).toEqual([]);
@@ -422,15 +422,69 @@ describe('label placement at 300 / 600 / 900 px', () => {
     }
   });
 
-  it('300 px: the low-priority previous forecast is dropped rather than overlapping', () => {
+  it('the narrow track shortens wording so no label is dropped, and never overlaps', () => {
     const rows = labelLayouts(candidates).narrow;
-    assertValid(rows, 300, candidates);
-    expect(rows.dropped).toEqual(['previous']);
-    expect(rows.above.map((p) => p.id)).toEqual(['stake']);
-    expect(rows.below.map((p) => p.id)).toEqual(['today', 'forecast']);
-    // The forecast label is pushed left so it ends at the track edge.
+    assertValid(rows, LABEL_WIDTHS.narrow, candidates);
+    expect(rows.dropped).toEqual([]);
+    expect(rows.droppedText).toEqual([]);
+    const ids = [...rows.above, ...rows.below].map((p) => p.id).sort();
+    expect(ids).toEqual(['forecast', 'previous', 'stake', 'today']);
+    // The previous forecast is there, in its shortest wording.
+    expect(rows.below.find((p) => p.id === 'previous')?.text).toMatch(/^Was /);
+    // Wording is shortened for every label together, so the row stays even.
     const forecast = rows.below.find((p) => p.id === 'forecast');
-    expect((forecast?.leftPct ?? 0) + (forecast?.widthPct ?? 0)).toBeCloseTo(100, 1);
+    expect((forecast?.leftPct ?? 0) + (forecast?.widthPct ?? 0)).toBeLessThanOrEqual(100.02);
+  });
+
+  it('a label that cannot fit even in its shortest wording is reported with its full text', () => {
+    const at = (
+      id: string,
+      row: 'above' | 'below',
+      priority: number,
+      full: string,
+      short: string,
+    ) => ({
+      id,
+      pct: 50,
+      row,
+      priority,
+      variants: [full, short],
+    });
+    // Two rows, 60 px: only one short label fits per row, so the lower-priority ones are dropped.
+    const crowded = [
+      at('a', 'above', 4, 'Promised Jan 31, 2027', 'Jan 31'),
+      at('b', 'above', 3, 'Consequence after Mar 2', 'Mar 2'),
+      at('c', 'below', 2, 'Forecast Feb 12, 2027', 'Feb 12'),
+      at('d', 'below', 1, 'Today Dec 16', 'Dec 16'),
+    ];
+    const rows = placeLabels(crowded, 60);
+    // Two short labels fit (one per row); the other two are dropped, each reported in full.
+    expect(rows.above.length + rows.below.length).toBe(2);
+    expect(rows.dropped).toHaveLength(2);
+    expect(rows.droppedText).toEqual(
+      rows.dropped.map((id) => crowded.find((c) => c.id === id)?.variants[0]),
+    );
+  });
+
+  it('keeps the fuller wording when shortening would not save a label', () => {
+    const rows = placeLabels(candidates, 740);
+    expect(rows.dropped).toEqual([]);
+    expect(rows.above.map((p) => p.text)).toEqual(['Promised Jan 31, 2027']);
+  });
+
+  it('the medium track keeps every fact, with the previous forecast in its short wording', () => {
+    const rows = labelLayouts(candidates).medium;
+    assertValid(rows, LABEL_WIDTHS.medium, candidates);
+    expect(rows.dropped).toEqual([]);
+    expect(rows.below.map((p) => p.text)).toEqual([
+      'Today Dec\u00a016',
+      'Previous Jan\u00a015',
+      'Forecast Feb\u00a012, 2027',
+    ]);
+  });
+
+  it('track widths are the smallest each layout band can have, in ascending order', () => {
+    expect(LABEL_WIDTHS).toEqual({ narrow: 250, medium: 430, wide: 600, xwide: 740 });
   });
 
   it('uses a shorter wording before dropping a label', () => {
@@ -473,6 +527,7 @@ describe('label placement at 300 / 600 / 900 px', () => {
     expect(labels.find((c) => c.id === 'threshold')?.variants).toEqual([
       'Service credit after Mar 2',
       'Consequence Mar 2',
+      'After Mar 2',
     ]);
     // Without a label the threshold marker gets no text at all.
     expect(fullDeltaLabels(input, fullDelta(input), null, '').map((c) => c.id)).not.toContain(

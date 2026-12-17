@@ -12,7 +12,6 @@ import { notFound } from '../../domain/shared/domain-error';
 import { err, ok } from '../../domain/shared/result';
 import type { Result } from '../../domain/shared/result';
 import type { Caller, Deps, StoredEvaluation } from '../ports';
-import { demoSuffix, evaluationDay, onDemoClock, readDemoClock } from '../demo-clock';
 import { getDisplaySettings } from '../display-settings';
 import { isEditor, loadForecastConfig } from '../support';
 import { commitmentReference } from '../views';
@@ -46,10 +45,10 @@ export interface TimelineEntry {
   readonly key: string;
   readonly title: string;
   readonly actorType: ActorType;
-  /** "Kept engine", "Kept demo seeder", "Jira version event", or an account id the UI renders as a user. */
+  /** "Kept engine", "Jira version event", or an account id the UI renders as a user. */
   readonly actor: string;
   readonly actorIsAccount: boolean;
-  /** Provenance chip: "Seeded", "Kept engine", "Observed in Jira", "Observed in Jira · simulated", "Customer", "Person". */
+  /** Provenance chip: "Kept engine", "Observed in Jira", "Customer", "Person". */
   readonly provenance: string;
   readonly when: string;
   readonly before: string | null;
@@ -166,7 +165,8 @@ const METHOD_TEXT: Readonly<Record<string, string>> = {
   NONE: 'No forecast: there are no dated linked work items to forecast from.',
 };
 
-const ACCEPTANCE: Readonly<Record<string, AcceptanceLabel>> = {
+/** The customer-acceptance word for a stored acceptance state. */
+export const ACCEPTANCE: Readonly<Record<string, AcceptanceLabel>> = {
   PENDING_REQUEST: 'Not requested',
   REQUEST_FAILED: 'Not requested',
   REQUESTED: 'Awaiting response',
@@ -179,7 +179,6 @@ export function buildTimeline(
   events: readonly AuditEvent[],
   history: readonly StoredEvaluation[],
   tz: string,
-  demo: boolean,
   margin: number,
   dueDate: DateOnly,
   today: DateOnly,
@@ -187,29 +186,20 @@ export function buildTimeline(
   type Ranked = TimelineEntry & { at: string; rank: number };
   const out: Ranked[] = [];
   const when = (at: string): string => formatDate(dayOf(at as AuditEvent['at'], tz));
-  const jira = demo ? 'Observed in Jira · simulated' : 'Observed in Jira';
+  const jira = 'Observed in Jira';
 
   for (const e of events) {
     const after = parse(e.afterJson);
     const before = parse(e.beforeJson);
-    const seeded =
-      after['synthetic'] === true ||
-      (e.type === 'COMMITMENT_ACTIVATED' &&
-        events.some(
-          (x) =>
-            x.type === 'COMMITMENT_CREATED' &&
-            parse(x.afterJson)['synthetic'] === true &&
-            x.at === e.at,
-        ));
     const engine = e.actor === SYSTEM_ACTOR;
     const base = {
       key: e.id,
       at: e.at,
       when: when(e.at),
-      actor: engine ? 'Kept engine' : seeded ? 'Kept demo seeder' : e.actor,
-      actorIsAccount: !engine && !seeded,
-      actorType: (engine ? 'engine' : seeded ? 'seed' : 'person') as ActorType,
-      provenance: engine ? 'Kept engine' : seeded ? 'Seeded' : 'Person',
+      actor: engine ? 'Kept engine' : e.actor,
+      actorIsAccount: !engine,
+      actorType: (engine ? 'engine' : 'person') as ActorType,
+      provenance: engine ? 'Kept engine' : 'Person',
       before: null as string | null,
       after: null as string | null,
       explanation: null as string | null,
@@ -219,8 +209,7 @@ export function buildTimeline(
         out.push({
           ...base,
           rank: 0,
-          title: seeded ? 'Created by the demo seeder' : 'Created',
-          explanation: seeded ? 'Seeded from the demo scenario, marked as demo data.' : null,
+          title: 'Created',
         });
         break;
       case 'IMPORT_COMMITTED':
@@ -419,7 +408,7 @@ export function buildTimeline(
         when: when(cur.computedAt),
         title: `Jira: version ${cd.label ?? '?'} release date changed`,
         actorType: 'jira-event',
-        actor: demo ? 'Jira version event (simulated)' : 'Jira version event',
+        actor: 'Jira version event',
         actorIsAccount: false,
         provenance: jira,
         before: formatDate(pd.date),
@@ -603,17 +592,14 @@ export async function getCommitmentView(
 ): Promise<Result<CommitmentViewModel>> {
   const commitment = await deps.commitments.getById(id);
   if (commitment === null) return err(notFound('Commitment'));
-  const [editor, display, config, l, demo] = await Promise.all([
+  const [editor, display, config, l] = await Promise.all([
     isEditor(deps, caller),
     getDisplaySettings(deps),
     loadForecastConfig(deps),
     loadOne(deps, commitment),
-    readDemoClock(deps),
   ]);
   const c = commitment;
-  // Synthetic records are read against the demo date; genuine records always against today.
-  const today = evaluationDay(deps, c, demo);
-  const demoOn = onDemoClock(c, demo);
+  const today = deps.clock.today();
   const tz = display.timeZone;
   const status = l.latest?.status ?? 'UNKNOWN';
   const active = c.lifecycleState === 'ACTIVE';
@@ -631,10 +617,7 @@ export async function getCommitmentView(
       : null;
   const showDelta = c.lifecycleState !== 'DRAFT' && c.lifecycleState !== 'WAIVED';
   const delta = showDelta ? fullDelta(input) : null;
-  const evaluatedOn =
-    l.latest === null
-      ? null
-      : `${formatDate(dayOf(l.latest.computedAt, tz))}${demoSuffix(dayOf(l.latest.computedAt, tz), demo, demoOn)}`;
+  const evaluatedOn = l.latest === null ? null : formatDate(dayOf(l.latest.computedAt, tz));
   const primaryKey =
     l.links.find((x) => x.role === 'PRIMARY')?.issueKey ?? l.links[0]?.issueKey ?? null;
 
@@ -676,7 +659,7 @@ export async function getCommitmentView(
       status: os,
       slackDays: ol.latest?.slackDays ?? null,
       dueDate: other.dueDate,
-      today: evaluationDay(deps, other, demo),
+      today,
       riskMarginDays: config.riskMarginDays,
     });
     related.push({
@@ -707,10 +690,7 @@ export async function getCommitmentView(
           : `Not forecast while ${lifecycleDisplay(c.lifecycleState).label}`,
       lifecycle: lifecycleDisplay(c.lifecycleState),
       acceptance,
-      evaluated:
-        evaluatedOn === null
-          ? null
-          : `${evaluatedOn}${deps.simulatedJira === true ? ' · after simulated events' : ''}`,
+      evaluated: evaluatedOn,
     },
     sentence: showDelta
       ? deltaSentence({ ...input, fulfilledOn })
@@ -721,9 +701,7 @@ export async function getCommitmentView(
     deltaLabels:
       delta === null
         ? null
-        : labelLayouts(
-            fullDeltaLabels(input, delta, threshold?.label ?? null, demoOn ? ' (demo clock)' : ''),
-          ),
+        : labelLayouts(fullDeltaLabels(input, delta, threshold?.label ?? null, '')),
     metrics: {
       slack,
       slackLabel: delivered !== null && !active ? 'Delivery' : 'Slack',
@@ -760,7 +738,7 @@ export async function getCommitmentView(
     nextStep: nextStep(l, primaryKey, config.riskMarginDays),
     evidence: evidence.rows,
     evidenceNote: evidence.note,
-    timeline: buildTimeline(events, l.history, tz, demoOn, config.riskMarginDays, c.dueDate, today),
+    timeline: buildTimeline(events, l.history, tz, config.riskMarginDays, c.dueDate, today),
     lifecycleTracker: tracker(c.lifecycleState),
     acceptanceText:
       acceptance === 'Accepted'

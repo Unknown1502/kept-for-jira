@@ -5,6 +5,7 @@ import {
   activateCommitment,
   createCommitment,
   linkIssue,
+  listProjects,
   searchIssues,
   unlinkIssue,
 } from '../../../src/application/ledger-service';
@@ -147,5 +148,32 @@ describe('link API surface', () => {
     });
     const ok = await run(world, EDITOR.accountId, 'searchIssues', { query: 'plat' });
     expect(ok.ok).toBe(true);
+  });
+});
+
+describe('project listing and project-scoped search (editors only)', () => {
+  it('lists projects for editors, refuses viewers, and validates the input', async () => {
+    const world = worldWithEpic();
+    const denied = await listProjects(world.deps, VIEWER, '');
+    expect(!denied.ok && denied.error.code).toBe('FORBIDDEN');
+    const bad = await listProjects(world.deps, EDITOR, 5);
+    expect(!bad.ok && bad.error.code).toBe('VALIDATION_FAILED');
+    const ok = await listProjects(world.deps, EDITOR, '');
+    expect(ok.ok && ok.value.map((p) => p.key).sort()).toEqual(['PLAT', 'SECRET']);
+    world.behaviour.searchFails = true;
+    const down = await listProjects(world.deps, EDITOR, '');
+    expect(!down.ok && down.error.message).toBe(
+      'Jira projects could not be loaded right now. Try again.',
+    );
+  });
+
+  it('accepts an empty search text only together with a valid project key', async () => {
+    const world = worldWithEpic();
+    const none = await searchIssues(world.deps, EDITOR, '');
+    expect(!none.ok && none.error.field).toBe('query');
+    const scoped = await searchIssues(world.deps, EDITOR, '', 'PLAT');
+    expect(scoped.ok).toBe(true);
+    const badKey = await searchIssues(world.deps, EDITOR, 'plat', 'plat"; DROP');
+    expect(!badKey.ok && badKey.error.field).toBe('projectKey');
   });
 });

@@ -32,10 +32,33 @@ function markerPositions(pieces: readonly TrackPiece[]): Record<string, number> 
   let at = 0;
   for (const p of pieces) {
     if (p.kind === 'marker') out[p.marker] = Math.round(at * 100) / 100;
-    else at += p.widthPct;
+    else if (p.kind !== 'tick') at += p.widthPct;
   }
   return out;
 }
+
+describe('calendar ticks on the full delta', () => {
+  it('draws one tick per real month start, off by default and never moving the widths', () => {
+    const g = fullDelta(base);
+    const plain = trackPieces(g);
+    const ticked = trackPieces(g, { ticks: true });
+    expect(plain.some((p) => p.kind === 'tick')).toBe(false);
+    expect(ticked.filter((p) => p.kind === 'tick')).toHaveLength(g.axis.months.length);
+    expect(widthOf(ticked)).toBeCloseTo(100, 6);
+    expect(markerPositions(ticked)).toEqual(markerPositions(plain));
+  });
+
+  it('puts each tick where the month starts', () => {
+    const g = fullDelta(base);
+    let at = 0;
+    const seen: number[] = [];
+    for (const p of trackPieces(g, { ticks: true })) {
+      if (p.kind === 'tick') seen.push(Math.round(at * 100) / 100);
+      else if (p.kind !== 'marker') at += p.widthPct;
+    }
+    expect(seen).toEqual(g.axis.months.map((m) => Math.round(m.pct * 100) / 100));
+  });
+});
 
 describe('track pieces (Box/Inline percentage widths, no absolute positioning)', () => {
   it('positive slack: line, bar from forecast to promise, line; widths sum to exactly 100', () => {
@@ -181,6 +204,14 @@ describe('month header over the shared ledger calendar', () => {
     const pieces = monthHeader([tick('Jan 2027', 25), tick('Feb', 75)]);
     expect(pieces[0]).toMatchObject({ kind: 'space', widthPct: 25 });
     expect(widthOf(pieces)).toBeCloseTo(100, 6);
+  });
+
+  it('omits a month whose cell is narrower than the minimum, so its text is never cut', () => {
+    const months = [tick('Jan 2027', 20), tick('Feb', 55), tick('Mar', 92)];
+    const labels = monthHeader(months, 6, 12).filter((p) => p.kind === 'label');
+    expect(labels.map((p) => p.text)).toEqual(['Jan 2027', 'Feb']);
+    expect(widthOf(monthHeader(months, 6, 12))).toBeLessThanOrEqual(100 + 1e-6);
+    expect(monthHeader(months).filter((p) => p.kind === 'label')).toHaveLength(3);
   });
 
   it('thins out a long axis to at most six labels, never overlapping', () => {

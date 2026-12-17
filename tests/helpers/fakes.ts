@@ -15,6 +15,7 @@ import type {
   ClaimResult,
   CommitmentFilter,
   CommitmentWriteResult,
+  EventActivity,
   CommitmentLink,
   Deps,
   InboxRecord,
@@ -104,8 +105,6 @@ export interface FakeWorld {
     auditAppendFails: boolean;
     settleFails: boolean;
     settingsWriteFails: boolean;
-    /** Simulates the synthetic-row delete failing (demo reset partial failure). */
-    deleteFails: boolean;
     linkWriteFails: boolean;
     searchFails: boolean;
     reporterAccountId: string;
@@ -161,7 +160,6 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
       auditAppendFails: false,
       settleFails: false,
       settingsWriteFails: false,
-      deleteFails: false,
       linkWriteFails: false,
       searchFails: false,
       reporterAccountId: 'acct-customer-1',
@@ -238,8 +236,7 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
             sameStr(c.lifecycleState, filter.lifecycle) &&
             sameStr(c.riskStatus, filter.riskStatus) &&
             (filter.ownerAccountId === undefined || c.ownerAccountId === filter.ownerAccountId) &&
-            (filter.customerKey === undefined || c.customerKey === filter.customerKey) &&
-            (filter.includeSynthetic !== false || !c.isSynthetic),
+            (filter.customerKey === undefined || c.customerKey === filter.customerKey),
         );
         const key = page.sortBy;
         items = items.sort(
@@ -269,14 +266,6 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
             .filter((c) => c.reference === reference)
             .sort((a, b) => a.id.localeCompare(b.id)),
         ),
-      deleteSynthetic: (id) => {
-        // Mirrors the SQL: the synthetic flag and an empty outbox are part of the delete condition.
-        if (world.behaviour.deleteFails) return Promise.reject(new Error('tidb timeout'));
-        const c = world.commitments.get(id);
-        if (c?.isSynthetic !== true || world.pendingAudit.has(id)) return Promise.resolve(false);
-        world.commitments.delete(id);
-        return Promise.resolve(true);
-      },
     },
     links: {
       add: (link) => {
@@ -554,6 +543,38 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
         });
       },
     },
+    automation: {
+      read: () => {
+        const acc = [...world.acceptances.values()];
+        const by = (state: string): number => acc.filter((a) => a.state === state).length;
+        const events = new Map<string, EventActivity>();
+        for (const r of world.inbox.values()) {
+          const k = r.eventType + '|' + r.state;
+          const cur = events.get(k);
+          events.set(k, {
+            eventType: r.eventType,
+            state: r.state,
+            count: (cur?.count ?? 0) + 1,
+            lastReceivedAt: r.receivedAt,
+            lastCompletedAt: r.state === 'COMPLETED' ? r.updatedAt : null,
+          });
+        }
+        const sent = world.sentNotifications.length;
+        return Promise.resolve({
+          events: [...events.values()],
+          recentFailures: [],
+          notifications: { sent, pending: 0, failed: 0, lastSentAt: null },
+          acceptances: {
+            pending: by('PENDING_REQUEST'),
+            requested: by('REQUESTED'),
+            confirmed: by('CONFIRMED'),
+            gapReported: by('GAP_REPORTED'),
+            requestFailed: by('REQUEST_FAILED'),
+            lastDecisionAt: null,
+          },
+        });
+      },
+    },
     acceptances: {
       createIfAbsent: (a) => {
         const existing = [...world.acceptances.values()].find(
@@ -638,7 +659,33 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
                   issueType: 'Epic',
                   statusName: 'In Progress',
                   projectKey: key.split('-')[0] ?? '',
+                  assigneeName: null,
+                  dueDate: null,
+                  fixVersions: [],
+                  parentKey: null,
                 })),
+            }),
+    },
+    jsm: {
+      listServiceDesks: () =>
+        Promise.resolve({
+          ok: true,
+          serviceDesks: [{ id: '7', name: 'Customer Care', projectKey: 'CARE' }],
+        }),
+      listRequestTypes: () =>
+        Promise.resolve({ ok: true, requestTypes: [{ id: '31', name: 'Confirm delivery' }] }),
+    },
+    projects: {
+      list: () =>
+        world.behaviour.searchFails
+          ? Promise.resolve({ ok: false, reason: 'FETCH_FAILED' })
+          : Promise.resolve({
+              ok: true,
+              projects: [
+                ...new Set(
+                  [...world.behaviour.resolvable.keys()].map((k) => k.split('-')[0] ?? ''),
+                ),
+              ].map((key) => ({ key, name: `${key} project` })),
             }),
     },
     notifier: {

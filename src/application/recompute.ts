@@ -9,7 +9,6 @@ import { notFound } from '../domain/shared/domain-error';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
 import { ensureAcceptanceRequested } from './acceptance-request';
-import { evaluationDay, readDemoClock } from './demo-clock';
 import { syncIssueProperty } from './issue-property-sync';
 import type { CommitmentLink, Deps } from './ports';
 import { buildNotification, CLAIM, deliverNotification } from './notifications';
@@ -85,14 +84,12 @@ export async function recomputeCommitment(
   }
 
   const links = await deps.links.listActive(commitmentId);
-  const [facts, config, latest, demo] = await Promise.all([
+  const [facts, config, latest] = await Promise.all([
     readFacts(deps, links, correlationId),
     loadForecastConfig(deps),
     deps.evaluations.latest(commitmentId),
-    readDemoClock(deps),
   ]);
-  // Genuine commitments: the real calendar day. Synthetic ones: the labelled demo date, if set.
-  const day = evaluationDay(deps, initial, demo);
+  const day = deps.clock.today();
 
   const evaluated = evaluate({
     commitment: initial,

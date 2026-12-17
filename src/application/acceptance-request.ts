@@ -4,6 +4,7 @@ import type { Result } from '../domain/shared/result';
 import { dependencyFailed } from '../domain/shared/domain-error';
 import type { DateOnly } from '../domain/shared/dates';
 import type { Acceptance, Deps } from './ports';
+import { AcceptanceNotConfiguredError } from './acceptance-config';
 import { appendAudit } from './support';
 
 /**
@@ -75,17 +76,22 @@ export async function ensureAcceptanceRequested(
       correlationId,
     });
     return ok(next);
-  } catch {
+  } catch (error) {
+    const code =
+      error instanceof AcceptanceNotConfiguredError
+        ? `NOT_CONFIGURED_${error.missing}`
+        : 'GATEWAY_ERROR';
     deps.logger.error('acceptance.request_failed', {
       commitmentId: commitment.id,
       deliveryCycle: commitment.deliveryCycle,
       correlationId,
+      code,
     });
     await deps.acceptances.update(
       {
         ...existing,
         state: 'REQUEST_FAILED',
-        lastErrorCode: 'GATEWAY_ERROR',
+        lastErrorCode: code,
         updatedAt: deps.clock.now(),
       },
       existing.state,
@@ -95,7 +101,7 @@ export async function ensureAcceptanceRequested(
       type: 'ACCEPTANCE_REQUEST_FAILED',
       actor: 'system:kept',
       before: null,
-      after: { deliveryCycle: commitment.deliveryCycle, code: 'GATEWAY_ERROR' },
+      after: { deliveryCycle: commitment.deliveryCycle, code },
       correlationId,
     });
     return err(dependencyFailed('The JSM acceptance request could not be created.'));

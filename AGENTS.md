@@ -1,6 +1,7 @@
 # Repository conventions for coding agents
 
-Read `KEPT_Development_Master_Prompt.md` (canonical spec) and `docs/IMPLEMENTATION_CHECKLIST.md` first.
+Read `docs/PRODUCT_SPEC.md` (product specification), `docs/IMPLEMENTATION_CHECKLIST.md` (build status) and
+the decisions in `docs/adr/` first.
 
 ## Commands
 

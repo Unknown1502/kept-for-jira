@@ -58,6 +58,17 @@ export function createForgeJiraGateway(): JiraGateway {
         }),
       );
     },
+    async searchProjects(actor, request) {
+      const query = new URLSearchParams({
+        query: request.query,
+        startAt: String(Math.max(0, Math.trunc(request.startAt))),
+        maxResults: String(Math.min(Math.max(Math.trunc(request.maxResults), 1), 50)),
+        orderBy: 'name',
+      });
+      return toResponse(
+        await client(actor).requestJira(route`/rest/api/3/project/search?${query}`),
+      );
+    },
     async getVersion(actor, versionId) {
       return toResponse(await client(actor).requestJira(route`/rest/api/3/version/${versionId}`));
     },

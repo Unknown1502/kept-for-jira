@@ -15,6 +15,7 @@ import type {
   CommitmentLink,
   Deps,
   IssueSummary,
+  ProjectSummary,
   PageRequest,
   SortKey,
 } from './ports';
@@ -271,7 +272,7 @@ export interface AddedLink {
 
 /**
  * Links an issue after the CALLER'S authorization has been checked by the entry point (editors via
- * `linkIssue`, administrators via the demo loader). The issue is still resolved as the caller, so
+ * `linkIssue`). The issue is still resolved as the caller, so
  * Jira's own permissions decide what may be linked. Not exposed through the API.
  */
 export async function addLink(
@@ -346,20 +347,63 @@ export async function addLink(
 }
 
 /** Editors pick work to link by searching Jira as themselves; Jira decides what they may see. */
+const PROJECT_KEY = /^[A-Z][A-Z0-9_]{1,49}$/;
+
 export async function searchIssues(
   deps: Deps,
   caller: Caller,
   query: unknown,
+  /** Optional project to search in; with one, the text may be empty (newest issues first). */
+  projectKey?: unknown,
 ): Promise<Result<readonly IssueSummary[]>> {
   const allowed = await requireEditor(deps, caller);
   if (!allowed.ok) return allowed;
-  if (typeof query !== 'string' || query.trim().length < 2 || query.length > 100) {
-    return err(validationError('query', 'Type at least 2 characters (at most 100).'));
+  let project: string | null = null;
+  if (projectKey !== undefined && projectKey !== null && projectKey !== '') {
+    if (typeof projectKey !== 'string' || !PROJECT_KEY.test(projectKey)) {
+      return err(validationError('projectKey', 'Choose a project from the list.'));
+    }
+    project = projectKey;
   }
-  const found = await deps.issueSearch.search(caller.accountId, query, 10);
+  const minimum = project === null ? 2 : 0;
+  if (typeof query !== 'string' || query.trim().length < minimum || query.length > 100) {
+    return err(
+      validationError(
+        'query',
+        project === null
+          ? 'Type at least 2 characters (at most 100).'
+          : 'Use at most 100 characters.',
+      ),
+    );
+  }
+  const found = await deps.issueSearch.search(caller.accountId, query, 10, project);
   return found.ok
     ? ok(found.issues)
     : err(validationError('query', 'Jira could not be searched right now. Try again.'));
+}
+
+/** Editors choose the project to search in; Jira returns only projects they can browse. */
+export async function listProjects(
+  deps: Deps,
+  caller: Caller,
+  query: unknown,
+): Promise<Result<readonly ProjectSummary[]>> {
+  const allowed = await requireEditor(deps, caller);
+  if (!allowed.ok) return allowed;
+  const text = query ?? '';
+  if (typeof text !== 'string' || text.length > 100) {
+    return err(validationError('query', 'Use at most 100 characters.'));
+  }
+  const found = await deps.projects.list(caller.accountId, text, 30);
+  if (found.ok) return ok(found.projects);
+  return err(
+    validationError(
+      'query',
+      found.reason === 'PERMISSION_DENIED'
+        ? 'Jira did not allow Kept to list your projects.'
+        : 'Jira projects could not be loaded right now. Try again.',
+    ),
+  );
 }
 
 export async function unlinkIssue(
@@ -425,7 +469,6 @@ export interface LedgerQuery {
   readonly direction?: unknown;
   readonly limit?: unknown;
   readonly offset?: unknown;
-  readonly includeSynthetic?: unknown;
 }
 
 export interface LedgerPage {
@@ -455,7 +498,6 @@ export async function listCommitments(
     ...PRESETS[preset],
     ...(typeof query.ownerAccountId === 'string' ? { ownerAccountId: query.ownerAccountId } : {}),
     ...(typeof query.customerKey === 'string' ? { customerKey: query.customerKey } : {}),
-    includeSynthetic: query.includeSynthetic !== false,
   };
   const page: PageRequest = { limit, offset, sortBy, direction };
   const [editor, result] = await Promise.all([

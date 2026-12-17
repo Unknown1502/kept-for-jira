@@ -1,11 +1,9 @@
-import { Button, Heading, Inline, Select, Stack, Text, Textfield } from '@forge/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
-import type { IssueSummary } from '../application/ports';
+import type { IssueSummary, ProjectSummary } from '../application/ports';
 import { callApi } from './api';
-import { ErrorBanner, eventText } from './parts';
-import type { TextEvent } from './parts';
+import { Btn, ErrorBanner, valueOf } from './ui';
 
 interface LinkView {
   readonly issueId: string;
@@ -20,13 +18,23 @@ interface Props {
   /** The commitment is closed: links are shown but cannot change. */
   readonly locked: boolean;
   /** Reload the detail after a change (the row version moved). */
-  readonly onChanged: () => Promise<void>;
+  readonly onChanged: () => void;
 }
 
-const ROLE_OPTIONS = [
-  { label: 'Primary delivery work', value: 'PRIMARY' },
-  { label: 'Supporting work', value: 'SUPPORTING' },
-];
+/** One line of what Jira says about the issue: assignee, due date, fix versions, parent. */
+export function issueDetail(i: IssueSummary): string {
+  const parts = [
+    i.assigneeName === null ? 'Unassigned' : `Assignee ${i.assigneeName}`,
+    i.dueDate === null ? null : `Due ${i.dueDate}`,
+    i.fixVersions.length === 0
+      ? null
+      : `Fix version ${i.fixVersions
+          .map((v) => (v.releaseDate === null ? v.name : `${v.name} (${v.releaseDate})`))
+          .join(', ')}`,
+    i.parentKey === null ? null : `Under ${i.parentKey}`,
+  ];
+  return parts.filter((p): p is string => p !== null).join(' · ');
+}
 
 /**
  * Linked Jira work: list, unlink, and search-then-link. Every action is a server call that checks
@@ -35,16 +43,38 @@ const ROLE_OPTIONS = [
  */
 export function LinkedWork({ commitmentId, links, isEditor, locked, onChanged }: Props): ReactNode {
   const [query, setQuery] = useState('');
+  const [projectKey, setProjectKey] = useState('');
+  const [projects, setProjects] = useState<readonly ProjectSummary[] | null>(null);
+  const [projectError, setProjectError] = useState<string | null>(null);
   const [role, setRole] = useState<'PRIMARY' | 'SUPPORTING'>('PRIMARY');
   const [results, setResults] = useState<readonly IssueSummary[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const canEdit = isEditor && !locked;
 
+  // The projects this user may browse in Jira; loaded once the editor can link work.
+  useEffect(() => {
+    if (!canEdit) return;
+    let live = true;
+    void callApi<readonly ProjectSummary[]>('listProjects', { query: '' }).then((r) => {
+      if (!live) return;
+      if (r.ok) setProjects(r.data);
+      else setProjectError(r.error.message);
+    });
+    return () => {
+      live = false;
+    };
+  }, [canEdit]);
+
+  const canSearch = projectKey !== '' || query.trim().length >= 2;
+
   const search = async (): Promise<void> => {
     setBusy(true);
     setError(null);
-    const r = await callApi<readonly IssueSummary[]>('searchIssues', { query });
+    const r = await callApi<readonly IssueSummary[]>('searchIssues', {
+      query,
+      ...(projectKey === '' ? {} : { projectKey }),
+    });
     setBusy(false);
     if (r.ok) setResults(r.data);
     else setError(r.error);
@@ -58,85 +88,105 @@ export function LinkedWork({ commitmentId, links, isEditor, locked, onChanged }:
     if (r.ok) {
       setResults(null);
       setQuery('');
-      await onChanged();
+      onChanged();
     } else {
       setError(r.error);
     }
   };
 
   return (
-    <Stack space="space.100">
-      <Heading size="medium">Linked work</Heading>
+    <div className="stack">
+      <h3>Linked work</h3>
       {links.length === 0 ? (
-        <Text>
+        <p>
           No Jira work is linked yet, so delivery cannot be forecast.
           {canEdit ? ' Search below to link an epic or issue.' : ''}
-        </Text>
+        </p>
       ) : (
-        <Stack space="space.050">
+        <ul className="plain">
           {links.map((l) => (
-            <Inline key={l.issueId} space="space.100" alignBlock="center">
-              <Text>
-                {l.issueKey} ({l.role === 'PRIMARY' ? 'primary' : 'supporting'})
-              </Text>
+            <li key={l.issueId} className="row">
+              <span>{`${l.issueKey} (${l.role === 'PRIMARY' ? 'primary' : 'supporting'})`}</span>
               {canEdit ? (
-                <Button
-                  isDisabled={busy}
+                <Btn
+                  disabled={busy}
                   onClick={() => void change('unlinkIssue', { issueId: l.issueId })}
                 >
                   Unlink
-                </Button>
+                </Btn>
               ) : null}
-            </Inline>
+            </li>
           ))}
-        </Stack>
+        </ul>
       )}
 
       {canEdit ? (
-        <Stack space="space.100">
-          <Inline space="space.100" alignBlock="end">
-            <Textfield
-              name="issueSearch"
-              placeholder="Issue key (PLAT-12) or words from the title"
+        <div className="stack-sm">
+          <div className="row">
+            <select
+              className="select"
+              aria-label="Jira project"
+              value={projectKey}
+              onChange={(e) => {
+                setProjectKey(valueOf(e));
+                setResults(null);
+              }}
+            >
+              <option value="">All projects I can browse</option>
+              {(projects ?? []).map((p) => (
+                <option key={p.key} value={p.key}>{`${p.name} (${p.key})`}</option>
+              ))}
+            </select>
+            <input
+              className="input grow"
+              aria-label="Search Jira issues"
+              placeholder="Issue key (for example ABC-123) or words from the title"
               value={query}
-              onChange={(e: TextEvent) => {
-                setQuery(eventText(e));
+              onChange={(e) => {
+                setQuery(valueOf(e));
               }}
             />
-            <Select
-              inputId="link-role"
-              options={ROLE_OPTIONS}
-              defaultValue={ROLE_OPTIONS[0]}
-              onChange={(o: { value: string } | null) => {
-                setRole(o?.value === 'SUPPORTING' ? 'SUPPORTING' : 'PRIMARY');
+            <select
+              className="select"
+              aria-label="Link as"
+              value={role}
+              onChange={(e) => {
+                setRole(valueOf(e) === 'SUPPORTING' ? 'SUPPORTING' : 'PRIMARY');
               }}
-            />
-            <Button isDisabled={busy || query.trim().length < 2} onClick={() => void search()}>
+            >
+              <option value="PRIMARY">Primary delivery work</option>
+              <option value="SUPPORTING">Supporting work</option>
+            </select>
+            <Btn disabled={busy || !canSearch} onClick={() => void search()}>
               Search Jira
-            </Button>
-          </Inline>
+            </Btn>
+          </div>
+          {projectError === null ? null : (
+            <p className="muted sm">{`Projects could not be listed: ${projectError}`}</p>
+          )}
           {results === null ? null : results.length === 0 ? (
-            <Text>No matching issues you can access.</Text>
+            <p>No matching issues you can access.</p>
           ) : (
-            <Stack space="space.050">
+            <ul className="plain">
               {results.map((i) => (
-                <Inline key={i.issueId} space="space.100" alignBlock="center">
-                  <Text>
-                    {i.issueKey} · {i.summary} ({i.issueType}, {i.statusName})
-                  </Text>
-                  <Button
-                    isDisabled={busy}
+                <li key={i.issueId} className="row">
+                  <span className="stack-sm" style={{ gap: 0 }}>
+                    <span>{`${i.issueKey} · ${i.summary} (${i.issueType}, ${i.statusName})`}</span>
+                    <span className="muted sm">{issueDetail(i)}</span>
+                  </span>
+                  <Btn
+                    disabled={busy}
                     onClick={() => void change('linkIssue', { issueKey: i.issueKey, role })}
                   >
                     Link
-                  </Button>
-                </Inline>
+                  </Btn>
+                </li>
               ))}
-            </Stack>
+            </ul>
           )}
-        </Stack>
+        </div>
       ) : null}
       {error === null ? null : <ErrorBanner error={error} />}
-    </Stack>
+    </div>
   );
 }

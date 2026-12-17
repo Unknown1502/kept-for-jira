@@ -2,16 +2,11 @@ import { addDays, daysBetween } from '../../domain/shared/dates';
 import type { DateOnly } from '../../domain/shared/dates';
 import { ok } from '../../domain/shared/result';
 import type { Result } from '../../domain/shared/result';
-import {
-  DEMO_CLOCK_LABEL,
-  demoSuffix,
-  evaluationDay,
-  onDemoClock,
-  readDemoClock,
-} from '../demo-clock';
 import { getDisplaySettings } from '../display-settings';
 import type { Caller, Deps } from '../ports';
 import { isEditor, loadForecastConfig } from '../support';
+import { acceptanceFor, jiraChipsOf, jiraStatusByKey } from './dimensions';
+import type { JiraChip } from './dimensions';
 import { commitmentReference } from '../views';
 import { ledgerAxis, ledgerRowDelta, miniDelta, miniDeltaName } from './delta';
 import type { Axis, DeltaGeometry } from './delta';
@@ -30,11 +25,17 @@ import {
 } from './portfolio';
 import type { ArrCell, Loaded } from './portfolio';
 import { BUCKET_LABEL, BUCKET_ORDER, bucketOf, lifecycleDisplay, riskDisplay } from './status';
-import type { LedgerBucket, LifecycleDisplay, RiskDisplay } from './status';
+import type { AcceptanceLabel, LedgerBucket, LifecycleDisplay, RiskDisplay } from './status';
 
 export const LEDGER_PAGE_SIZE = 25;
 
-export type LedgerSort = 'urgency' | 'contractDate' | 'slack' | 'arr';
+export type LedgerSort = 'urgency' | 'contractDate' | 'forecastDate' | 'slack' | 'arr' | 'updated';
+
+/** Whether a promise has any Jira work linked to it. */
+export type LedgerLinkedFilter = 'ANY' | 'LINKED' | 'UNLINKED';
+
+/** "ME" keeps only the promises the caller owns; the caller is the platform's identity. */
+export type LedgerOwnerFilter = 'ANY' | 'ME';
 
 /** Contract-date window, from each row's own evaluation day; closed promises never match. */
 export type LedgerDueFilter = 'ANY' | 'OVERDUE' | 'NEXT_30' | 'NEXT_90';
@@ -44,6 +45,8 @@ export interface LedgerQuery {
   readonly search: string;
   readonly customer: string | null;
   readonly due: LedgerDueFilter;
+  readonly linked: LedgerLinkedFilter;
+  readonly owner: LedgerOwnerFilter;
   readonly sort: LedgerSort;
   readonly direction: 'asc' | 'desc';
   readonly page: number;
@@ -64,6 +67,8 @@ export interface LedgerChip {
   readonly selected: boolean;
 }
 
+export type { JiraChip } from './dimensions';
+
 export interface LedgerRow {
   readonly id: string;
   readonly reference: string;
@@ -74,6 +79,10 @@ export interface LedgerRow {
   /** Forecast risk: only while Active. */
   readonly risk: RiskDisplay | null;
   readonly lifecycle: LifecycleDisplay;
+  /** Customer acceptance, its own dimension (never merged into risk or lifecycle). */
+  readonly acceptance: AcceptanceLabel;
+  /** The linked work with Jira's status words; empty when nothing is linked. */
+  readonly jira: readonly JiraChip[];
   readonly riskNote: string | null;
   readonly promised: { readonly date: string; readonly relative: string };
   readonly forecast: { readonly date: string; readonly source: string | null };
@@ -102,8 +111,6 @@ export interface LedgerView {
   readonly customers: readonly string[];
   readonly axis: Axis;
   readonly todayLabel: string;
-  /** Present only while synthetic rows are evaluated on the labelled demo clock. */
-  readonly demoClock: { readonly label: string; readonly date: string } | null;
   readonly rows: readonly LedgerRow[];
   readonly matching: number;
   readonly page: number;
@@ -114,7 +121,16 @@ export interface LedgerView {
 }
 
 const BUCKETS = new Set<string>(BUCKET_ORDER);
-const SORTS: readonly LedgerSort[] = ['urgency', 'contractDate', 'slack', 'arr'];
+const SORTS: readonly LedgerSort[] = [
+  'urgency',
+  'contractDate',
+  'forecastDate',
+  'slack',
+  'arr',
+  'updated',
+];
+const LINKED_FILTERS: readonly LedgerLinkedFilter[] = ['ANY', 'LINKED', 'UNLINKED'];
+const OWNER_FILTERS: readonly LedgerOwnerFilter[] = ['ANY', 'ME'];
 const DUE_FILTERS: readonly LedgerDueFilter[] = ['ANY', 'OVERDUE', 'NEXT_30', 'NEXT_90'];
 
 /** Every field is validated: the payload is untrusted. Unknown values fall back to defaults. */
@@ -130,11 +146,13 @@ export function parseLedgerQuery(raw: unknown): LedgerQuery {
       ? r['customer'].slice(0, 255)
       : null;
   const due = DUE_FILTERS.find((d) => d === r['due']) ?? 'ANY';
+  const linked = LINKED_FILTERS.find((x) => x === r['linked']) ?? 'ANY';
+  const owner = OWNER_FILTERS.find((x) => x === r['owner']) ?? 'ANY';
   const sort = SORTS.find((s) => s === r['sort']) ?? 'urgency';
   const direction = r['direction'] === 'desc' ? 'desc' : 'asc';
   const page =
     typeof r['page'] === 'number' && Number.isInteger(r['page']) && r['page'] >= 1 ? r['page'] : 1;
-  return { bucket, search, customer, due, sort, direction, page };
+  return { bucket, search, customer, due, linked, owner, sort, direction, page };
 }
 
 function riskNote(l: Loaded, bucket: LedgerBucket, tz: string, margin: number): string | null {
@@ -212,6 +230,8 @@ function buildRow(
     bucket,
     risk: active ? riskDisplay(status) : null,
     lifecycle: lifecycleDisplay(c.lifecycleState),
+    acceptance: 'Not requested',
+    jira: l.links.map((k) => ({ key: k.issueKey, status: null })),
     riskNote: riskNote(l, bucket, tz, margin),
     promised: { date: formatDate(c.dueDate), relative: relativeDays(c.dueDate, today) },
     forecast: {
@@ -229,6 +249,34 @@ function buildRow(
     arr: arrCell(c, editor, currency),
     isSynthetic: c.isSynthetic,
   };
+}
+
+/**
+ * The two dimensions a stored evaluation does not carry, read for the page of rows being shown:
+ * customer acceptance (only a delivered or fulfilled promise has one) and Jira's own status words.
+ * One facts read serves the whole page; if Jira does not answer, the chips keep the issue keys and
+ * say nothing about status rather than guessing.
+ */
+async function withLiveDimensions(
+  deps: Deps,
+  rows: readonly LedgerRow[],
+  byId: ReadonlyMap<string, Loaded>,
+): Promise<LedgerRow[]> {
+  const statusByKey = await jiraStatusByKey(
+    deps,
+    rows.flatMap((r) => byId.get(r.id)?.links ?? []),
+  );
+  return Promise.all(
+    rows.map(async (r): Promise<LedgerRow> => {
+      const l = byId.get(r.id);
+      if (l === undefined) return r;
+      return {
+        ...r,
+        acceptance: await acceptanceFor(deps, l.commitment),
+        jira: jiraChipsOf(l.links, statusByKey),
+      };
+    }),
+  );
 }
 
 function sentence(
@@ -291,6 +339,12 @@ function sortRows(
     return l?.latest?.slackDays ?? Number.NEGATIVE_INFINITY;
   };
   const due = (r: LedgerRow): string => items.get(r.id)?.commitment.dueDate ?? '';
+  // No forecast yet sorts as the most urgent, like unknown slack: absence is never "safe".
+  const forecast = (r: LedgerRow): string => {
+    const l = items.get(r.id);
+    return (l === undefined ? null : (deliveredOn(l) ?? l.latest?.forecastDate)) ?? '';
+  };
+  const updated = (r: LedgerRow): string => items.get(r.id)?.commitment.updatedAt ?? '';
   const arr = (r: LedgerRow): number => (r.arr.kind === 'value' ? r.arr.minor : -1);
   const tie = (a: LedgerRow, b: LedgerRow): number =>
     due(a).localeCompare(due(b)) || a.reference.localeCompare(b.reference, 'en', { numeric: true });
@@ -302,6 +356,10 @@ function sortRows(
           (due(a).localeCompare(due(b)) ||
             a.reference.localeCompare(b.reference, 'en', { numeric: true }))
         );
+      case 'forecastDate':
+        return factor * forecast(a).localeCompare(forecast(b)) || tie(a, b);
+      case 'updated':
+        return factor * updated(a).localeCompare(updated(b)) || tie(a, b);
       case 'slack': {
         const sa = slackOf(a);
         const sb = slackOf(b);
@@ -328,22 +386,17 @@ export async function getLedgerView(
   rawQuery: unknown,
 ): Promise<Result<LedgerView>> {
   const query = parseLedgerQuery(rawQuery);
-  const [editor, display, config, portfolio, demo] = await Promise.all([
+  const [editor, display, config, portfolio] = await Promise.all([
     isEditor(deps, caller),
     getDisplaySettings(deps),
     loadForecastConfig(deps),
     loadPortfolio(deps),
-    readDemoClock(deps),
   ]);
   const tz = display.timeZone;
   const items = portfolio.items;
   const byId = new Map<string, Loaded>(items.map((l) => [l.commitment.id, l]));
-  // Each row is read against its own evaluation day: genuine rows the real day, synthetic rows
-  // the demo date. The shared axis uses the demo date only when every row is on the demo clock.
-  const dayFor = (l: Loaded): DateOnly => evaluationDay(deps, l.commitment, demo);
-  const onDemo = items.filter((l) => onDemoClock(l.commitment, demo)).length;
-  const today =
-    onDemo > 0 && onDemo === items.length ? dayFor(items[0] as Loaded) : deps.clock.today();
+  const today = deps.clock.today();
+  const dayFor = (_l: Loaded): DateOnly => today;
 
   const dates: DateOnly[] = [];
   for (const l of items) {
@@ -446,6 +499,11 @@ export async function getLedgerView(
     if (query.bucket !== 'ALL' && r.bucket !== query.bucket) return false;
     if (query.customer !== null && r.customerName !== query.customer) return false;
     if (!inWindow(byId.get(r.id))) return false;
+    const linked = (byId.get(r.id)?.links.length ?? 0) > 0;
+    if (query.linked === 'LINKED' && !linked) return false;
+    if (query.linked === 'UNLINKED' && linked) return false;
+    if (query.owner === 'ME' && byId.get(r.id)?.commitment.ownerAccountId !== caller.accountId)
+      return false;
     if (needle.length === 0) return true;
     const l = byId.get(r.id);
     const keys = l?.links.map((x) => x.issueKey.toLowerCase()) ?? [];
@@ -475,18 +533,17 @@ export async function getLedgerView(
               date: formatDate(upcoming.commitment.dueDate),
               reference: commitmentReference(upcoming.commitment.id, upcoming.commitment.reference),
             },
-      evaluated:
-        evaluatedAt === undefined
-          ? null
-          : `${formatDate(dayOf(evaluatedAt, tz))}${demoSuffix(dayOf(evaluatedAt, tz), demo, onDemo > 0)}`,
+      evaluated: evaluatedAt === undefined ? null : formatDate(dayOf(evaluatedAt, tz)),
     },
     chips,
     customers: [...new Set(all.map((r) => r.customerName))].sort((a, b) => a.localeCompare(b)),
     axis,
-    todayLabel: `Today ${formatShortDate(today)}${onDemo > 0 && today === demo ? ', demo clock' : ''}`,
-    demoClock:
-      onDemo > 0 && demo !== null ? { label: DEMO_CLOCK_LABEL, date: formatDate(demo) } : null,
-    rows: sorted.slice((page - 1) * LEDGER_PAGE_SIZE, page * LEDGER_PAGE_SIZE),
+    todayLabel: `Today ${formatShortDate(today)}`,
+    rows: await withLiveDimensions(
+      deps,
+      sorted.slice((page - 1) * LEDGER_PAGE_SIZE, page * LEDGER_PAGE_SIZE),
+      byId,
+    ),
     matching: sorted.length,
     page,
     pageSize: LEDGER_PAGE_SIZE,

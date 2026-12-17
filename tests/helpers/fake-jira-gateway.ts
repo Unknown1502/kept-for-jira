@@ -46,6 +46,17 @@ export class FakeGateway implements JiraGateway {
     return next === undefined ? ok({ issues: [], isLast: true }) : next(request);
   }
 
+  readonly projectSearches: ((q: string) => JiraResponse)[] = [];
+
+  searchProjects(
+    actor: JiraActor,
+    request: { query: string; startAt: number; maxResults: number },
+  ): Promise<JiraResponse> {
+    this.calls.push({ op: 'searchProjects', actor, arg: request.query, detail: request });
+    const next = this.projectSearches.shift();
+    return Promise.resolve(next === undefined ? ok({ values: [] }) : next(request.query));
+  }
+
   getVersion(actor: JiraActor, id: string): Promise<JiraResponse> {
     this.calls.push({ op: 'getVersion', actor, arg: id });
     return this.answer(this.versions.get(id), id);

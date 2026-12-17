@@ -4,7 +4,14 @@ import { conflict, validationError } from '../domain/shared/domain-error';
 import { isValidCurrencyCode } from '../domain/shared/money';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
-import { DEMO_CLOCK_KEY, parseDemoDate } from './demo-clock';
+import {
+  CONTACT_ACCOUNT_RE,
+  CONTACT_KEY_RE,
+  contactSettingKey,
+  JSM_ID_RE,
+  JSM_REQUEST_TYPE_KEY,
+  JSM_SERVICE_DESK_KEY,
+} from './acceptance-config';
 import { CURRENCY_KEY, TIME_ZONE_KEY, toDisplaySettings } from './display-settings';
 import type { Caller, Deps } from './ports';
 import { VENDOR_NAME_KEY } from './presentation/portal-view';
@@ -30,8 +37,10 @@ export interface SettingsView {
   readonly unplannedWindowDays: number;
   /** Name customers see in the JSM portal; null when not set (they see "Your vendor"). */
   readonly vendorName: string | null;
-  /** Labelled demo clock (synthetic records only); null when off. */
-  readonly demoClockDate: string | null;
+  /** JSM service desk acceptance requests are raised in; null until an administrator chooses one. */
+  readonly jsmServiceDeskId: string | null;
+  /** JSM request type used for them; null until chosen. */
+  readonly jsmRequestTypeId: string | null;
 }
 
 export interface SettingsPatch {
@@ -41,7 +50,10 @@ export interface SettingsPatch {
   readonly riskMarginDays?: unknown;
   readonly unplannedWindowDays?: unknown;
   readonly vendorName?: unknown;
-  readonly demoClockDate?: unknown;
+  readonly jsmServiceDeskId?: unknown;
+  readonly jsmRequestTypeId?: unknown;
+  /** `{ [customerKey]: accountId | '' }`: who each customer's acceptance requests are raised for. */
+  readonly customerContacts?: unknown;
 }
 
 const GROUP_RE = /^[\w .@()-]{1,255}$/u;
@@ -58,16 +70,16 @@ function hasControlCharacter(value: string): boolean {
 }
 
 async function readSettings(deps: Deps): Promise<SettingsView> {
-  const [group, zone, currency, margin, window, vendor, demo] = await Promise.all([
+  const [group, zone, currency, margin, window, vendor, desk, requestType] = await Promise.all([
     deps.settings.get(EDITOR_GROUP_KEY),
     deps.settings.get(TIME_ZONE_KEY),
     deps.settings.get(CURRENCY_KEY),
     deps.settings.get(SETTING_KEYS.riskMarginDays),
     deps.settings.get(SETTING_KEYS.unplannedWindowDays),
     deps.settings.get(VENDOR_NAME_KEY),
-    deps.settings.get(DEMO_CLOCK_KEY),
+    deps.settings.get(JSM_SERVICE_DESK_KEY),
+    deps.settings.get(JSM_REQUEST_TYPE_KEY),
   ]);
-  const demoDate = parseDemoDate(demo);
   const m = margin === null ? NaN : Number(margin);
   const w = window === null ? NaN : Number(window);
   return {
@@ -76,7 +88,8 @@ async function readSettings(deps: Deps): Promise<SettingsView> {
     riskMarginDays: Number.isInteger(m) ? m : 7,
     unplannedWindowDays: Number.isInteger(w) ? w : 90,
     vendorName: vendor === null || vendor.trim() === '' ? null : vendor,
-    demoClockDate: demoDate.ok ? demoDate.value : null,
+    jsmServiceDeskId: desk !== null && JSM_ID_RE.test(desk) ? desk : null,
+    jsmRequestTypeId: requestType !== null && JSM_ID_RE.test(requestType) ? requestType : null,
   };
 }
 
@@ -141,10 +154,22 @@ export async function updateSettings(
     }
     writes.push([VENDOR_NAME_KEY, v]);
   }
-  if (p.demoClockDate !== undefined) {
-    const d = parseDemoDate(p.demoClockDate);
-    if (!d.ok) return err(d.error);
-    writes.push([DEMO_CLOCK_KEY, d.value ?? '']);
+  for (const [field, key] of [
+    ['jsmServiceDeskId', JSM_SERVICE_DESK_KEY],
+    ['jsmRequestTypeId', JSM_REQUEST_TYPE_KEY],
+  ] as const) {
+    const raw = p[field];
+    if (raw === undefined) continue;
+    const id = typeof raw === 'number' ? String(raw) : raw;
+    if (typeof id !== 'string' || (id !== '' && !JSM_ID_RE.test(id))) {
+      return err(validationError(field, 'Choose one from the list, or leave it blank.'));
+    }
+    writes.push([key, id]);
+  }
+  if (p.customerContacts !== undefined) {
+    const contacts = parseContacts(p.customerContacts);
+    if (!contacts.ok) return contacts;
+    writes.push(...contacts.value);
   }
   if (writes.length === 0) return ok(await readSettings(deps));
 
@@ -153,7 +178,7 @@ export async function updateSettings(
   if (!settledFirst) return err(conflict(FINALISING));
   const before = await readSettings(deps);
   const current = await Promise.all(writes.map(([key]) => deps.settings.get(key)));
-  const changes = writes.filter(([, value], i) => current[i] !== value);
+  const changes = writes.filter(([, value], i) => (current[i] ?? '') !== value);
   if (changes.length === 0) return ok(before);
 
   // Write-ahead: the event, carrying exactly what must be written, claims the single outbox slot
@@ -179,6 +204,35 @@ export async function updateSettings(
     return err(conflict(FINALISING));
   }
   return ok(await readSettings(deps));
+}
+
+const MAX_CONTACTS = 200;
+
+/** Validates the customer -> portal-contact map and turns it into hashed setting keys. */
+function parseContacts(raw: unknown): Result<[string, string][]> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return err(validationError('customerContacts', 'customerContacts must be an object.'));
+  }
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_CONTACTS) {
+    return err(validationError('customerContacts', 'Too many customers in one change.'));
+  }
+  const out: [string, string][] = [];
+  for (const [customerKey, account] of entries) {
+    if (customerKey.length === 0 || customerKey.length > 320) {
+      return err(validationError('customerContacts', 'A customer is not recognised.'));
+    }
+    if (
+      typeof account !== 'string' ||
+      (account !== '' && !CONTACT_ACCOUNT_RE.test(account.trim()))
+    ) {
+      return err(
+        validationError('customerContacts', 'Use the Atlassian account id of the portal customer.'),
+      );
+    }
+    out.push([contactSettingKey(customerKey), account.trim()]);
+  }
+  return ok(out);
 }
 
 const FINALISING = 'A previous settings change is still being finalised. Try again in a moment.';
@@ -216,7 +270,8 @@ const REDOABLE_KEYS: readonly string[] = [
   SETTING_KEYS.riskMarginDays,
   SETTING_KEYS.unplannedWindowDays,
   VENDOR_NAME_KEY,
-  DEMO_CLOCK_KEY,
+  JSM_SERVICE_DESK_KEY,
+  JSM_REQUEST_TYPE_KEY,
 ];
 
 function parseChanges(json: string | null): [string, string][] | null {
@@ -233,7 +288,9 @@ function parseChanges(json: string | null): [string, string][] | null {
   const out: [string, string][] = [];
   for (const [key, value] of Object.entries(changes)) {
     // Only known keys with string values may be redone: the slot never becomes a generic writer.
-    if (!REDOABLE_KEYS.includes(key) || typeof value !== 'string') return null;
+    if (!(REDOABLE_KEYS.includes(key) || CONTACT_KEY_RE.test(key)) || typeof value !== 'string') {
+      return null;
+    }
     out.push([key, value]);
   }
   return out;

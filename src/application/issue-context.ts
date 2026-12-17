@@ -16,10 +16,9 @@ import { rankBySlack } from '../domain/forecast/slack-ranking';
 import { applyDelay, issueDeliveryDate, MAX_SLIP_DAYS } from '../domain/forecast/simulate-slip';
 import { addDays, daysBetween, parseDateOnly } from '../domain/shared/dates';
 import type { DateOnly } from '../domain/shared/dates';
-import { validationError } from '../domain/shared/domain-error';
+import { notFound, validationError } from '../domain/shared/domain-error';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
-import { demoSuffix, evaluationDay, readDemoClock } from './demo-clock';
 import type { Caller, CommitmentLink, Deps } from './ports';
 import { getDisplaySettings } from './display-settings';
 import { isEditor, loadForecastConfig } from './support';
@@ -28,8 +27,10 @@ import type { DeltaGeometry, DeltaInput } from './presentation/delta';
 import { count, formatDate, slackText } from './presentation/format';
 import type { SlackText } from './presentation/format';
 import { arrCell } from './presentation/portfolio';
-import { riskDisplay } from './presentation/status';
-import type { RiskDisplay } from './presentation/status';
+import { acceptanceFor, jiraChipsOf, statusesFromFacts } from './presentation/dimensions';
+import type { JiraChip } from './presentation/dimensions';
+import { lifecycleDisplay, riskDisplay } from './presentation/status';
+import type { AcceptanceLabel, LifecycleDisplay, RiskDisplay } from './presentation/status';
 import { commitmentReference } from './views';
 
 /**
@@ -72,6 +73,11 @@ export interface IssueCommitmentRow {
     /** Internal: shown to everyone who can open the Jira item, never sent to customers. */
     readonly consequence: string | null;
   };
+  /** The four state dimensions are worded the same on every screen: forecast risk is in `display`. */
+  readonly lifecycle: LifecycleDisplay;
+  readonly acceptance: AcceptanceLabel;
+  /** The linked work with Jira's own status words (null when Jira could not be read). */
+  readonly jira: readonly JiraChip[];
   /** Editors only. The key is ABSENT for everyone else; `null` = not recorded. */
   readonly arr?: number | null;
   /** Editors only: "$240,000", "Not in source" or "Not set". Missing ARR is never shown as zero. */
@@ -106,7 +112,7 @@ interface Loaded {
   readonly facts: DeliveryFacts;
   readonly previousStatus: EvaluationStatus;
   readonly previousForecast: DateOnly | null;
-  /** The day this commitment is evaluated against (the demo date for synthetic records only). */
+  /** The calendar day this commitment is evaluated against. */
   readonly day: DateOnly;
 }
 
@@ -115,7 +121,6 @@ interface Affected {
   readonly closedCount: number;
   readonly truncated: boolean;
   readonly config: ForecastConfig;
-  readonly demo: DateOnly | null;
 }
 
 async function readFacts(deps: Deps, links: readonly CommitmentLink[]): Promise<DeliveryFacts> {
@@ -140,7 +145,7 @@ async function loadAffected(deps: Deps, host: HostIssue): Promise<Affected> {
   );
   const open = all.filter((c) => isOpenLifecycleState(c.lifecycleState));
   const shown = open.slice(0, MAX_COMMITMENTS_PER_ISSUE);
-  const [config, demo] = await Promise.all([loadForecastConfig(deps), readDemoClock(deps)]);
+  const config = await loadForecastConfig(deps);
   const loaded = await Promise.all(
     shown.map(async (commitment): Promise<Loaded> => {
       const links = await deps.links.listActive(commitment.id);
@@ -154,7 +159,7 @@ async function loadAffected(deps: Deps, host: HostIssue): Promise<Affected> {
         facts,
         previousStatus: latest?.status ?? 'UNKNOWN',
         previousForecast: latest?.forecastDate ?? null,
-        day: evaluationDay(deps, commitment, demo),
+        day: deps.clock.today(),
       };
     }),
   );
@@ -163,7 +168,6 @@ async function loadAffected(deps: Deps, host: HostIssue): Promise<Affected> {
     closedCount: all.length - open.length,
     truncated: open.length > shown.length,
     config,
-    demo,
   };
 }
 
@@ -257,6 +261,7 @@ export async function getIssueContext(
 
   const rows: { row: IssueCommitmentRow; commitment: Commitment }[] = [];
   for (const l of affected.loaded) {
+    const acceptance = await acceptanceFor(deps, l.commitment);
     const outcome = evaluateWith(deps, affected.config, l, l.facts, l.previousStatus);
     if (!outcome.ok) return outcome;
     const o = outcome.value;
@@ -275,6 +280,9 @@ export async function getIssueContext(
       explanation: o.explanation,
       nextAction: o.requiredNextAction,
       evidence: evidenceOf(l.facts),
+      lifecycle: lifecycleDisplay(l.commitment.lifecycleState),
+      acceptance,
+      jira: jiraChipsOf(l.links, statusesFromFacts(l.facts)),
       display: (() => {
         const input: DeltaInput = {
           status: o.newStatus,
@@ -321,11 +329,7 @@ export async function getIssueContext(
       ranked.length === 0
         ? `No active customer commitment depends on ${host.issueKey}.`
         : `${count(ranked.length, 'active customer commitment')} ${ranked.length === 1 ? 'depends' : 'depend'} on ${host.issueKey}${names.length > 1 ? `: ${names.slice(0, -1).join(', ')} and ${names.at(-1) ?? ''}` : ''}.${ranked.length > 1 ? ' Ranked by slack, worst first.' : ''}`,
-    evaluated: `Evaluated ${formatDate(deps.clock.today())}${demoSuffix(
-      deps.clock.today(),
-      affected.demo,
-      affected.loaded.some((l) => l.commitment.isSynthetic),
-    )}`,
+    evaluated: `Evaluated ${formatDate(deps.clock.today())}`,
     issueKey: host.issueKey,
     commitments: ranked,
     ranking: 'LEAST_SLACK_FIRST',
@@ -551,4 +555,26 @@ function explain(
   return worsened === 0
     ? `A ${String(delay)}-day delay of ${key} would not worsen any of the ${String(rows.length)} commitment(s) that depend on it.`
     : `A ${String(delay)}-day delay of ${key} would worsen ${String(worsened)} of ${String(rows.length)} commitment(s): ${names.join(', ')}.`;
+}
+
+/**
+ * The same what-if, started from a commitment on the global page (the Proof Inspector) instead of
+ * from an issue panel. The host issue is the commitment's own primary link (the first link when
+ * none is primary), read from the stored links, never from the payload: a caller can only ask
+ * about the work a commitment depends on. Same engine, same result, nothing is stored.
+ */
+export async function simulateCommitmentSlip(
+  deps: Deps,
+  caller: Caller,
+  commitmentId: string,
+  input: unknown,
+): Promise<Result<SimulationResult>> {
+  const commitment = await deps.commitments.getById(commitmentId);
+  if (commitment === null) return err(notFound('Commitment'));
+  const links = await deps.links.listActive(commitment.id);
+  const link = links.find((l) => l.role === 'PRIMARY') ?? links[0];
+  if (link === undefined) {
+    return err(validationError('commitment', 'This commitment has no linked Jira work to move.'));
+  }
+  return simulateSlip(deps, caller, { issueId: link.issueId, issueKey: link.issueKey }, input);
 }

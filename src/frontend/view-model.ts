@@ -219,10 +219,18 @@ export type FieldErrors = Readonly<Record<string, string>>;
 
 const blankToNull = (s: string): string | null => (s.trim() === '' ? null : s.trim());
 
+const REQUIRED_FIELDS: readonly (readonly [keyof CommitmentFormState, string])[] = [
+  ['customerName', "Enter the customer's name."],
+  ['title', 'Describe what was promised.'],
+  ['dueDate', 'Enter the contract date.'],
+  ['ownerAccountId', 'Choose the accountable owner.'],
+];
+
 /**
- * Builds the request body. Only shape problems that make the text un-sendable (ARR not a number,
- * grace days not an integer) are caught here; every business rule is enforced by the server and
- * its message is shown next to the field.
+ * Builds the request body. Caught here: required fields left empty (all reported at once, so the
+ * page can say "Fix 3 fields to save") and text that cannot be sent (ARR not a number, grace days
+ * not an integer). Presence is a courtesy only; every business rule, and the same presence
+ * rules, are enforced again by the server, whose message is shown next to the field.
  */
 export function buildCommitmentPayload(
   form: CommitmentFormState,
@@ -231,6 +239,11 @@ export function buildCommitmentPayload(
   | { readonly ok: true; readonly body: Record<string, unknown> }
   | { readonly ok: false; readonly errors: FieldErrors } {
   const errors: Record<string, string> = {};
+  // Every missing required field is reported at once, in the design's wording. Presence only:
+  // the server still decides every business rule.
+  for (const [field, message] of REQUIRED_FIELDS) {
+    if (form[field].trim() === '') errors[field] = message;
+  }
   // A blank ARR is "not recorded" (null), never zero.
   const arr = form.arr.trim() === '' ? null : parseMoneyInput(form.arr, currency);
   if (arr !== null && !arr.ok) errors['arr'] = arr.message;
@@ -281,76 +294,6 @@ export function errorMessage(error: { code: string; message: string }): string {
   }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Settings > Demo environment (admins only; the server decides everything shown here)
-// ---------------------------------------------------------------------------------------------
-
-export interface DemoStatusShape {
-  readonly state: 'NOT_LOADED' | 'LOADED' | 'PARTIAL' | 'BLOCKED';
-  readonly present: readonly string[];
-  readonly missing: readonly string[];
-  readonly blockedBy: readonly string[];
-  readonly demoClock: {
-    readonly active: boolean;
-    readonly date: string | null;
-    readonly dateLabel: string | null;
-  };
-  readonly readiness: {
-    readonly jira: 'CONFIGURED' | 'MISSING' | 'UNAVAILABLE';
-    readonly missingIssues: readonly string[];
-    readonly propertySyncPending: readonly string[];
-  };
-  readonly lastOperation: {
-    readonly kind: 'LOAD' | 'RESET';
-    readonly atLabel: string;
-    readonly outcome: string;
-    readonly summary: string;
-  } | null;
-}
-
-const DEMO_TOTAL = 5;
-
-export function demoStatusText(s: DemoStatusShape): string {
-  switch (s.state) {
-    case 'NOT_LOADED':
-      return 'Not loaded';
-    case 'LOADED':
-      return `Demo data loaded (${String(s.present.length)} of ${String(DEMO_TOTAL)} synthetic commitments)`;
-    case 'PARTIAL':
-      return `Demo setup incomplete (${String(s.present.length)} of ${String(DEMO_TOTAL)} synthetic commitments; missing ${s.missing.join(', ')})`;
-    case 'BLOCKED':
-      return `Blocked: ${s.blockedBy.join(', ')} already belong to records the demo seeder did not create`;
-  }
-}
-
-export function jiraReadinessText(r: DemoStatusShape['readiness']): string {
-  if (r.jira === 'CONFIGURED') return 'Jira artifacts configured (PLAT-12, PLAT-20, PLAT-31 found)';
-  if (r.jira === 'MISSING') return `Jira artifacts missing: ${r.missingIssues.join(', ')}`;
-  return 'Jira artifacts not checked: Jira did not respond';
-}
-
-export function demoClockText(c: DemoStatusShape['demoClock']): string {
-  return c.active && c.dateLabel !== null ? `Active: ${c.dateLabel}` : 'Inactive';
-}
-
-/** Success only when every check passed; anything partial is a warning, never green. */
-export function demoOutcomeAppearance(outcome: string): 'success' | 'warning' {
-  return outcome === 'LOADED' ||
-    outcome === 'ALREADY_LOADED' ||
-    outcome === 'RESET' ||
-    outcome === 'NOTHING_TO_RESET'
-    ? 'success'
-    : 'warning';
-}
-
-export function demoErrorText(error: { code: string; message: string }): string {
-  return error.code === 'FORBIDDEN'
-    ? 'Only Jira administrators can load or reset demo data.'
-    : error.code === 'INTERNAL'
-      ? 'Something went wrong. Please try again.'
-      : error.message;
-}
-
 // -------------------------------------------------------------------------------------------
 // Ledger controls. State only: the server filters, sorts and pages (getLedgerView).
 // -------------------------------------------------------------------------------------------
@@ -361,6 +304,8 @@ export const DEFAULT_QUERY: LedgerQuery = {
   search: '',
   customer: null,
   due: 'ANY',
+  linked: 'ANY',
+  owner: 'ANY',
   sort: 'urgency',
   direction: 'asc',
   page: 1,
@@ -369,8 +314,16 @@ export const DEFAULT_QUERY: LedgerQuery = {
 export const SORT_OPTIONS: readonly { label: string; value: LedgerQuery['sort'] }[] = [
   { label: 'Most urgent first', value: 'urgency' },
   { label: 'Contract date', value: 'contractDate' },
+  { label: 'Forecast date', value: 'forecastDate' },
   { label: 'Least slack', value: 'slack' },
   { label: 'ARR', value: 'arr' },
+  { label: 'Recently changed', value: 'updated' },
+];
+
+export const LINKED_OPTIONS: readonly { label: string; value: LedgerQuery['linked'] }[] = [
+  { label: 'Any Jira work', value: 'ANY' },
+  { label: 'Has linked Jira work', value: 'LINKED' },
+  { label: 'No linked Jira work', value: 'UNLINKED' },
 ];
 
 export const DUE_OPTIONS: readonly { label: string; value: LedgerQuery['due'] }[] = [
@@ -392,7 +345,12 @@ export function patchQuery(query: LedgerQuery, patch: Partial<LedgerQuery>): Led
 
 export function isFiltered(query: LedgerQuery): boolean {
   return (
-    query.bucket !== 'ALL' || query.search !== '' || query.customer !== null || query.due !== 'ANY'
+    query.bucket !== 'ALL' ||
+    query.search !== '' ||
+    query.customer !== null ||
+    query.due !== 'ANY' ||
+    query.linked !== 'ANY' ||
+    query.owner !== 'ANY'
   );
 }
 

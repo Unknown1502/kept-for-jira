@@ -6,7 +6,6 @@
 import { describe, expect, it } from 'vitest';
 
 import { getAuditHistory } from '../../../../src/application/audit-history';
-import { loadDemoData, resetDemoData } from '../../../../src/application/demo-environment';
 import {
   activateCommitment,
   createCommitment,
@@ -17,9 +16,8 @@ import {
   updateCommitment,
   waiveCommitment,
 } from '../../../../src/application/ledger-service';
-import { demoCommitmentId, seedDemoScenario } from '../../../../src/application/seed';
+import { demoCommitmentId, seedDemoScenario } from '../../../helpers/seed';
 import {
-  getSettings,
   settlePendingSettings,
   updateSettings,
 } from '../../../../src/application/settings-service';
@@ -290,10 +288,7 @@ describe('redo-log audits on SQL (ADR 0007)', () => {
   });
 });
 
-describe('demo environment on SQL repositories (P0-3, ADR 0011)', () => {
-  const count = (h: ReturnType<typeof createSqliteHarness>, where: string): unknown =>
-    h.raw(`SELECT COUNT(*) AS n FROM commitment WHERE ${where}`)[0];
-
+describe('fixture scenario on SQL repositories', () => {
   function demoSqlWorld() {
     const sw = sqlWorld();
     for (const [key, id] of [
@@ -306,23 +301,6 @@ describe('demo environment on SQL repositories (P0-3, ADR 0011)', () => {
     return sw;
   }
 
-  it('deleteSynthetic never removes a genuine row, nor one with an unsettled change', async () => {
-    const { world, h } = demoSqlWorld();
-    const repo = new SqlCommitmentRepository(h.executor);
-    const real = await createCommitment(world.deps, EDITOR, input);
-    if (!real.ok) throw new Error(real.error.message);
-    expect(await repo.deleteSynthetic(real.value.id)).toBe(false);
-    expect(count(h, 'is_synthetic = 0')).toEqual({ n: 1 });
-
-    await seedDemoScenario(world.deps, ADMIN, 'acct-owner-1');
-    const id = demoCommitmentId('C-102');
-    h.raw("UPDATE commitment SET pending_audit = '{}' WHERE id = ?", [id]);
-    expect(await repo.deleteSynthetic(id)).toBe(false);
-    h.raw('UPDATE commitment SET pending_audit = NULL WHERE id = ?', [id]);
-    expect(await repo.deleteSynthetic(id)).toBe(true);
-    expect(await repo.getById(id)).toBeNull();
-  });
-
   it('listByReference returns every row holding a reference', async () => {
     const { world, h } = demoSqlWorld();
     await seedDemoScenario(world.deps, ADMIN, 'acct-owner-1');
@@ -330,39 +308,5 @@ describe('demo environment on SQL repositories (P0-3, ADR 0011)', () => {
     const rows = await repo.listByReference('C-104');
     expect(rows.map((c) => c.id)).toEqual([demoCommitmentId('C-104')]);
     expect(await repo.listByReference('C-999')).toEqual([]);
-  });
-
-  it('load x3, reset, reload: five rows, then none, then five under new ids; genuine row kept', async () => {
-    const { world, h } = demoSqlWorld();
-    for (let i = 0; i < 3; i += 1) expect((await loadDemoData(world.deps, ADMIN)).ok).toBe(true);
-    expect(count(h, 'is_synthetic = 1')).toEqual({ n: 5 });
-    expect(h.raw('SELECT COUNT(*) AS n FROM commitment_link WHERE removed_at IS NULL')[0]).toEqual({
-      n: 4,
-    });
-    const real = await createCommitment(world.deps, EDITOR, input);
-    if (!real.ok) throw new Error(real.error.message);
-    expect(real.value.reference).toBe('C-106');
-
-    const reset = await resetDemoData(world.deps, ADMIN, { confirm: true });
-    expect(reset.ok && reset.value.outcome).toBe('RESET');
-    expect(count(h, 'is_synthetic = 1')).toEqual({ n: 0 });
-    expect(count(h, 'is_synthetic = 0')).toEqual({ n: 1 });
-    expect(
-      h.raw("SELECT COUNT(*) AS n FROM audit_event WHERE type = 'DEMO_RECORD_REMOVED'")[0],
-    ).toEqual({ n: 5 });
-
-    expect((await loadDemoData(world.deps, ADMIN)).ok).toBe(true);
-    expect(count(h, 'is_synthetic = 1')).toEqual({ n: 5 });
-    expect(h.raw('SELECT id FROM commitment WHERE reference = ?', ['C-101'])).toEqual([
-      { id: demoCommitmentId('C-101', 1) },
-    ]);
-  });
-
-  it('the demo clock date is stored in SQL and read back by a new repository instance', async () => {
-    const { world, h } = demoSqlWorld();
-    await updateSettings(world.deps, ADMIN, { demoClockDate: '2026-12-16' });
-    const fresh = { ...world.deps, settings: new SqlSettingsRepository(h.executor) };
-    const r = await getSettings(fresh, ADMIN);
-    expect(r.ok && r.value.demoClockDate).toBe('2026-12-16');
   });
 });

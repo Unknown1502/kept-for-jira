@@ -307,7 +307,6 @@ describe('list: filtering, ordering, pagination', () => {
       (await repo.list({ dueFrom: '2027-02-01' as never, dueTo: '2027-02-28' as never }, PAGE))
         .total,
     ).toBe(1);
-    expect((await repo.list({ includeSynthetic: false }, PAGE)).total).toBe(3);
     expect((await repo.list({ customerKey: set[0]?.customerKey ?? '' }, PAGE)).total).toBe(4);
   });
 

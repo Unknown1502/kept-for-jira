@@ -35,6 +35,9 @@ interface Manifest {
 const root = resolve(__dirname, '../..');
 const manifest = parse(readFileSync(resolve(root, 'manifest.yml'), 'utf8')) as Manifest;
 
+/** Where `npm run build:ui` writes the Custom UI bundle (see vite.ui.config.ts). */
+const BUILD_DIR = 'static/kept-ui';
+
 describe('manifest.yml contract', () => {
   it('runs on a supported Forge Node runtime', () => {
     expect(['nodejs22.x', 'nodejs24.x', 'nodejs26.x']).toContain(manifest.app.runtime.name);
@@ -99,14 +102,15 @@ describe('manifest.yml contract', () => {
     expect(manifest.modules.scheduledTrigger.length).toBeLessThanOrEqual(5);
   });
 
-  it('serves the ledger as a native UI Kit global page backed by the resolver function', () => {
+  it('serves the ledger as a Custom UI global page backed by the resolver function', () => {
     const page = manifest.modules['jira:globalPage']?.[0];
-    expect(page?.render).toBe('native');
+    // Custom UI: no `render: native`, and the resource is a built folder (not a source file).
+    expect(page?.render).toBeUndefined();
     const fnKeys = new Set(manifest.modules.function.map((f) => f.key));
     expect(fnKeys.has(page?.resolver?.function ?? '')).toBe(true);
     const resource = manifest.resources?.find((r) => r.key === page?.resource);
     expect(resource, 'page resource is declared').toBeDefined();
-    expect(existsSync(resolve(root, resource?.path ?? 'missing'))).toBe(true);
+    expect(resource?.path).toBe(BUILD_DIR);
   });
 
   it('registers the Commitments and Risk subpages the app routes (one globalPage, pages only)', () => {
@@ -138,11 +142,13 @@ describe('manifest.yml contract', () => {
       expect(called.has(name) || name === 'getIssueContext', `${name} is used`).toBe(true);
   });
 
-  it('requests exactly the scopes the adapters use; the only write scope is the issue property', () => {
+  it('requests exactly the scopes the adapters use (Jira work/user and JSM request read/write)', () => {
     expect(manifest.permissions?.scopes).toEqual([
       'read:jira-user',
       'read:jira-work',
       'write:jira-work',
+      'read:servicedesk-request',
+      'write:servicedesk-request',
     ]);
     expect(
       manifest.permissions?.scopes?.some((scope) => /^(delete|manage|admin):/.test(scope)),
@@ -157,6 +163,39 @@ describe('manifest.yml contract', () => {
     expect(writes.sort()).toEqual(['DELETE', 'POST', 'POST', 'PUT']);
     expect(gateway).toContain('/comment');
     expect(gateway).toContain('/rest/api/3/search/jql');
+    // The single JSM write is raising the acceptance request, as the app identity, never as a user.
+    const jsm = readFileSync(resolve(root, 'src/infrastructure/jsm/forge-jsm-gateway.ts'), 'utf8');
+    expect([...jsm.matchAll(/method: '(PUT|POST|DELETE|PATCH)'/g)].map((m) => m[1])).toEqual([
+      'POST',
+    ]);
+    expect(jsm).toContain('/rest/servicedeskapi/request');
+    expect(jsm).toMatch(/asApp\(\)\.requestJira\(route`\/rest\/servicedeskapi\/request`/);
+  });
+
+  it('declares the portal acceptance module: customers only, same bundle, shared resolver', () => {
+    const modules = manifest.modules as unknown as Record<
+      string,
+      {
+        key: string;
+        resource?: string;
+        render?: string;
+        resolver?: { function: string };
+        title?: string;
+        unlicensedAccess?: string[];
+      }[]
+    >;
+    const portal = modules['jiraServiceManagement:portalRequestDetail'] ?? [];
+    expect(portal).toHaveLength(1);
+    expect(portal[0]?.key).toBe('kept-portal-acceptance');
+    expect(portal[0]?.render).toBeUndefined();
+    expect(portal[0]?.title).toBeTruthy();
+    // never anonymous, never "unlicensed": only the portal customer role
+    expect(portal[0]?.unlicensedAccess).toEqual(['customer']);
+    expect(manifest.modules.function.map((f) => f.key)).toContain(portal[0]?.resolver?.function);
+    expect(portal[0]?.resource).toBe(manifest.modules['jira:globalPage']?.[0]?.resource);
+    // the portal request comes from the platform context, never from the payload
+    const resolver = readFileSync(resolve(root, 'src/functions/resolver.ts'), 'utf8');
+    expect(resolver).toContain("'jiraServiceManagement:portalRequestDetail'");
   });
 
   it('declares the kept-commitments entity property with the documented JQL aliases', () => {
@@ -179,7 +218,7 @@ describe('manifest.yml contract', () => {
     ]);
   });
 
-  it('declares the issue-context panel: native UI Kit, own resource, the shared resolver', () => {
+  it('declares the issue-context panel: Custom UI, the same bundle, the shared resolver', () => {
     const modules = manifest.modules as unknown as Record<
       string,
       {
@@ -195,15 +234,22 @@ describe('manifest.yml contract', () => {
     expect(panels).toHaveLength(1);
     const panel = panels[0];
     expect(panel?.key).toBe('kept-issue-panel');
-    expect(panel?.render).toBe('native');
+    expect(panel?.render).toBeUndefined();
     expect(panel?.title).toBeTruthy();
     expect(panel?.label).toBeTruthy();
     expect(manifest.modules.function.map((f) => f.key)).toContain(panel?.resolver?.function);
     const resource = manifest.resources?.find((r) => r.key === panel?.resource);
-    expect(resource?.path).toBe('src/frontend/issue-panel.tsx');
-    expect(existsSync(resolve(root, resource?.path ?? 'missing'))).toBe(true);
-    // the ledger page keeps its own entry point
-    expect(manifest.resources?.map((r) => r.key).sort()).toEqual(['issue-panel-ui', 'ledger-ui']);
+    expect(resource?.path).toBe(BUILD_DIR);
+    // One bundle serves both modules; it chooses the surface from the platform's context.
+    expect(manifest.resources?.map((r) => r.key)).toEqual(['kept-ui']);
+    expect(panel?.resource).toBe(manifest.modules['jira:globalPage']?.[0]?.resource);
+  });
+
+  it('builds the Custom UI into the folder the manifest serves, with relative asset URLs', () => {
+    const vite = readFileSync(resolve(root, 'vite.ui.config.ts'), 'utf8');
+    expect(vite).toContain("'static/kept-ui'");
+    expect(vite).toContain("base: './'");
+    expect(readFileSync(resolve(root, '.gitignore'), 'utf8')).toMatch(/^static\/$/m);
   });
 
   it('module keys are unique across the whole manifest and every resource is used', () => {

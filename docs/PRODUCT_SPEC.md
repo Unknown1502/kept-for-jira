@@ -1,7 +1,10 @@
 # Kept — product specification
 
-The canonical, full specification is [`KEPT_Development_Master_Prompt.md`](../KEPT_Development_Master_Prompt.md).
-This page records what is **decided and built** versus **planned**, so the two cannot drift silently.
+This page is the product specification. It is backed by the [architecture](ARCHITECTURE.md),
+[data model](DATA_MODEL.md), [forecast model](FORECAST_MODEL.md), [security](SECURITY_AND_PRIVACY.md) and
+[API / use cases](API_USE_CASES.md) documents and by the decisions in [adr/](adr/). The original
+master prompt has been retired and is no longer a source; older documents that mention it do so
+only as history. This page records what is **decided and built** versus **planned**.
 "Kept" is a provisional name pending Marketplace name availability.
 
 ## What Kept is

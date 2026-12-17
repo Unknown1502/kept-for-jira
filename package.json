@@ -19,7 +19,7 @@
     "check:runtime": "node scripts/check-runtime.mjs",
     "forge:lint": "forge lint",
     "verify": "npm run format:check && npm run lint && npm run typecheck && npm test",
-    "preview": "vite --config preview/vite.config.ts"
+    "build:ui": "vite build --config vite.ui.config.ts"
   },
   "dependencies": {
     "@forge/api": "8.6.0",
@@ -39,8 +39,10 @@
     "eslint": "10.16.0",
     "eslint-config-prettier": "10.1.9",
     "prettier": "3.10.2",
+    "react-dom": "18.3.1",
     "typescript": "6.0.3",
     "typescript-eslint": "8.75.0",
+    "vite": "8.4.2",
     "vitest": "5.1.2",
     "yaml": "2.9.1"
   }

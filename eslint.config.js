@@ -26,7 +26,7 @@ export default defineConfig([
       'coverage/**',
       '.forge/**',
       '.aqg/**',
-      'preview/**',
+      'static/**',
       '.playwright-mcp/**',
     ],
   },

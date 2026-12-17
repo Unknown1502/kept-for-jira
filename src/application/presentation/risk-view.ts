@@ -2,7 +2,6 @@ import { daysBetween } from '../../domain/shared/dates';
 import type { DateOnly } from '../../domain/shared/dates';
 import { ok } from '../../domain/shared/result';
 import type { Result } from '../../domain/shared/result';
-import { evaluationDay, readDemoClock } from '../demo-clock';
 import { getDisplaySettings } from '../display-settings';
 import type { Caller, Deps } from '../ports';
 import { isEditor, loadForecastConfig } from '../support';
@@ -13,8 +12,10 @@ import { formatDate, relativeDays, slackText } from './format';
 import type { SlackText } from './format';
 import { arrCell, deltaInputOf, loadPortfolio, previousForecast } from './portfolio';
 import type { ArrCell, Loaded } from './portfolio';
-import { riskDisplay } from './status';
-import type { RiskDisplay } from './status';
+import { acceptanceFor, jiraChipsOf, jiraStatusByKey } from './dimensions';
+import type { JiraChip } from './dimensions';
+import { lifecycleDisplay, riskDisplay } from './status';
+import type { AcceptanceLabel, LifecycleDisplay, RiskDisplay } from './status';
 
 export type RiskGroupStatus = 'BREACHED' | 'AT_RISK' | 'UNKNOWN' | 'UNPLANNED' | 'WATCH';
 
@@ -31,6 +32,10 @@ export interface RiskItem {
   readonly miniName: string;
   readonly slack: SlackText;
   readonly arr: ArrCell;
+  /** The other three state dimensions, so every screen shows the same four. */
+  readonly lifecycle: LifecycleDisplay;
+  readonly acceptance: AcceptanceLabel;
+  readonly jira: readonly JiraChip[];
   readonly action: {
     readonly label: string;
     readonly kind: 'renegotiate' | 'open-issue' | 'link-work' | 'preview-slip';
@@ -48,6 +53,8 @@ export interface RiskGroup {
 
 export interface RiskQueueView {
   readonly canEdit: boolean;
+  /** How many commitments exist at all, so an empty queue on a new install is not read as "all clear". */
+  readonly tracked: number;
   readonly groups: readonly RiskGroup[];
   /** Editors only (the key is absent otherwise): each recorded value on one scale. Never summed. */
   readonly arr?:
@@ -143,15 +150,26 @@ function actionFor(status: RiskGroupStatus, l: Loaded): RiskItem['action'] {
  * next action. Recorded ARR is listed per commitment for editors; there is no exposure total.
  */
 export async function getRiskQueue(deps: Deps, caller: Caller): Promise<Result<RiskQueueView>> {
-  const [editor, display, config, portfolio, demo] = await Promise.all([
+  const [editor, display, config, portfolio] = await Promise.all([
     isEditor(deps, caller),
     getDisplaySettings(deps),
     loadForecastConfig(deps),
     loadPortfolio(deps),
-    readDemoClock(deps),
   ]);
-  const dayFor = (l: Loaded): DateOnly => evaluationDay(deps, l.commitment, demo);
+  const dayFor = (_l: Loaded): DateOnly => deps.clock.today();
   const active = portfolio.items.filter((l) => l.commitment.lifecycleState === 'ACTIVE');
+  const statusByKey = await jiraStatusByKey(
+    deps,
+    active.flatMap((l) => l.links),
+  );
+  const acceptances = new Map(
+    await Promise.all(
+      active.map(async (l): Promise<[string, AcceptanceLabel]> => [
+        l.commitment.id,
+        await acceptanceFor(deps, l.commitment),
+      ]),
+    ),
+  );
 
   const groups: RiskGroup[] = groupsFor(config.riskMarginDays, config.unplannedWindowDays).map(
     (g) => {
@@ -194,6 +212,9 @@ export async function getRiskQueue(deps: Deps, caller: Caller): Promise<Result<R
               riskMarginDays: config.riskMarginDays,
             }),
             arr: arrCell(c, editor, display.currency),
+            lifecycle: lifecycleDisplay(c.lifecycleState),
+            acceptance: acceptances.get(c.id) ?? 'Not requested',
+            jira: jiraChipsOf(l.links, statusByKey),
             action: actionFor(g.status, l),
           };
         }),
@@ -266,6 +287,7 @@ export async function getRiskQueue(deps: Deps, caller: Caller): Promise<Result<R
 
   return ok({
     canEdit: editor,
+    tracked: portfolio.items.length,
     groups,
     // Non-editor items carry only restricted cells, so `recorded` is empty for them anyway;
     // the key itself is still omitted rather than sent empty or null.

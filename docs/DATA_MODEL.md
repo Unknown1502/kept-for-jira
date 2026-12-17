@@ -70,7 +70,9 @@ Transactions are **not available** (verified in the docs) - hence the outbox.
 A test pins the SHA-256 of v001-v008 so a shipped migration cannot be edited. `event_inbox` rows are
 purged 14 days after completion. Notification key unchanged: (commitment, from, to, site day).
 
-## P0-3 demo environment (no migration)
+## P0-3 demo environment (no migration) — removed in ADR 0015
+
+> The demo environment no longer exists in the app. `isSynthetic` and the `DEMO_RECORD_REMOVED` audit type stay in the schema because shipped migrations and stored audit rows are never edited; production code never sets them. The `demo_*` and `_demo_*` settings keys are unused. New settings keys: `jsm_service_desk_id`, `jsm_request_type_id`, `contact:<uuid>` (portal customer per Kept customer), `last_sweep` and `last_migration` (run records: counters only).
 
 [ADR 0011](adr/0011-demo-environment-clock-and-safe-reset.md). No table or column was added; shipped
 migrations are unchanged.

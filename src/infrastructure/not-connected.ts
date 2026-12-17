@@ -1,5 +1,4 @@
 import type {
-  AcceptanceGateway,
   DeliveryFactsProvider,
   IssueDirectory,
   IssuePropertyWriter,
@@ -50,10 +49,6 @@ export const notConnectedNotifier: OwnerNotifier = {
 
 export const notConnectedPropertyWriter: IssuePropertyWriter = {
   write: () => Promise.reject(new NotConnectedError('Issue property writer')),
-};
-
-export const notConnectedAcceptanceGateway: AcceptanceGateway = {
-  createRequest: () => Promise.reject(new NotConnectedError('JSM acceptance')),
 };
 
 export const notConnectedQueue: RecomputeQueue = {

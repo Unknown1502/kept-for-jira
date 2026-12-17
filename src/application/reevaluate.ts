@@ -5,7 +5,6 @@ import type { DeliveryFacts } from '../domain/forecast/forecast.types';
 import { notFound, validationError } from '../domain/shared/domain-error';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
-import { evaluationDay, readDemoClock } from './demo-clock';
 import type { Caller, Deps } from './ports';
 import { recomputeCommitment } from './recompute';
 import type { RecomputeResult } from './recompute';
@@ -73,16 +72,15 @@ export async function previewEvaluation(
   if (!isOpenLifecycleState(commitment.lifecycleState)) {
     return err(validationError('lifecycleState', 'Only an active commitment can be evaluated.'));
   }
-  const [facts, config, latest, demo] = await Promise.all([
+  const [facts, config, latest] = await Promise.all([
     readFactsSafely(deps, id),
     loadForecastConfig(deps),
     deps.evaluations.latest(id),
-    readDemoClock(deps),
   ]);
   const evaluated = evaluate({
     commitment,
     facts,
-    clock: { today: evaluationDay(deps, commitment, demo), now: deps.clock.now() },
+    clock: { today: deps.clock.today(), now: deps.clock.now() },
     config,
     previousStatus: latest?.status ?? 'UNKNOWN',
     previousForecastDate: latest?.forecastDate ?? null,

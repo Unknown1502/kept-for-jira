@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { IMPORT_FIELDS, MAX_CSV_CHARS } from '../../../src/application/csv-import';
 import type { ImportReview } from '../../../src/application/csv-import';
+import type { PickedFile } from '../../../src/frontend/import-view';
 import {
   canCommit,
   choicesFromReview,
@@ -9,6 +10,7 @@ import {
   commitLabel,
   IMPORT_COLUMNS,
   mappingPayload,
+  decodePickedFile,
   MAX_IMPORT_CHARS,
   NOT_IMPORTED,
   pasteProblem,
@@ -108,5 +110,50 @@ describe('review wording', () => {
       expect(r.label.length).toBeGreaterThan(0);
       expect(r.glyph.length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('decodePickedFile (the FilePicker path)', () => {
+  const csv = 'Customer,Promise,Contract date\nAcme,SSO,2027-03-31\n';
+  const b64 = (s: string): string => Buffer.from(s, 'utf8').toString('base64');
+  const file = (over: Partial<PickedFile> = {}): PickedFile => ({
+    name: 'promises.csv',
+    size: csv.length,
+    type: 'text/csv',
+    data: b64(csv),
+    ...over,
+  });
+
+  it('reads base64, a data: URL and plain text to the same text', () => {
+    for (const data of [b64(csv), `data:text/csv;base64,${b64(csv)}`, csv]) {
+      const r = decodePickedFile(file({ data }));
+      expect(r).toEqual({ ok: true, text: csv });
+    }
+  });
+
+  it('drops a byte-order mark and keeps non-ASCII text intact', () => {
+    const text = `${String.fromCharCode(0xfeff)}Customer,Promise\nZoë,Ünïcode\n`;
+    const r = decodePickedFile(file({ data: b64(text) }));
+    expect(r).toEqual({ ok: true, text: 'Customer,Promise\nZoë,Ünïcode\n' });
+  });
+
+  it('refuses a file that is not CSV by name and type', () => {
+    const r = decodePickedFile(file({ name: 'photo.png', type: 'image/png' }));
+    expect(r.ok).toBe(false);
+  });
+
+  it('accepts a .csv whose browser type is empty', () => {
+    expect(decodePickedFile(file({ type: '' })).ok).toBe(true);
+  });
+
+  it('refuses a file over the size cap without decoding it', () => {
+    const r = decodePickedFile(file({ size: MAX_IMPORT_CHARS + 1 }));
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.message).toContain('512 KB');
+  });
+
+  it('refuses an empty file and a binary one', () => {
+    expect(decodePickedFile(file({ data: b64('  \n') })).ok).toBe(false);
+    expect(decodePickedFile(file({ data: b64('a,b\u0000c') })).ok).toBe(false);
   });
 });

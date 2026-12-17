@@ -1,6 +1,9 @@
 import { DomainError, forbidden, notFound } from '../domain/shared/domain-error';
 import type { Result } from '../domain/shared/result';
 import { PersistenceError } from './errors';
+import { getAcceptanceSetup, listRequestTypes, listServiceDesks } from './acceptance-setup';
+import { getAutomationStatus } from './automation-status';
+import { getSetupStatus } from './setup-status';
 import { getAuditHistory } from './audit-history';
 import {
   activateCommitment,
@@ -8,16 +11,14 @@ import {
   getCommitment,
   linkIssue,
   listCommitments,
+  listProjects,
   renegotiateCommitment,
   searchIssues,
   unlinkIssue,
   updateCommitment,
   waiveCommitment,
 } from './ledger-service';
-import { DEMO_CLOCK_LABEL, readDemoClock } from './demo-clock';
-import { getDemoStatus, loadDemoData, resetDemoData } from './demo-environment';
-import { formatDate } from './presentation/format';
-import { getIssueContext, simulateSlip } from './issue-context';
+import { getIssueContext, simulateCommitmentSlip, simulateSlip } from './issue-context';
 import type { HostIssue } from './issue-context';
 import type { Caller, Deps } from './ports';
 import { previewEvaluation, reevaluateCommitment } from './reevaluate';
@@ -120,7 +121,6 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       isEditor: await isEditor(deps, caller),
       isAdmin: await deps.authorizer.isJiraAdmin(caller.accountId).catch(() => false),
       ...(await getDisplaySettings(deps)),
-      demoClock: await demoClockBanner(deps),
     },
   }),
   listCommitments: (deps, caller, p) => listCommitments(deps, caller, p),
@@ -148,7 +148,8 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       ...(p['newGraceDays'] === undefined ? {} : { newGraceDays: p['newGraceDays'] }),
     }),
   ),
-  searchIssues: (deps, caller, p) => searchIssues(deps, caller, p['query']),
+  searchIssues: (deps, caller, p) => searchIssues(deps, caller, p['query'] ?? '', p['projectKey']),
+  listProjects: (deps, caller, p) => listProjects(deps, caller, p['query']),
   linkIssue: withId((deps, caller, id, p) =>
     linkIssue(deps, caller, id, p['issueKey'], p['role'] ?? 'PRIMARY'),
   ),
@@ -177,24 +178,22 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     host === null ? Promise.resolve(noHost()) : getIssueContext(deps, caller, host),
   simulateSlip: (deps, caller, p, host) =>
     host === null ? Promise.resolve(noHost()) : simulateSlip(deps, caller, host, p),
+  // The inspector's what-if on the global page: the host issue is the commitment's own primary link.
+  simulateCommitmentSlip: withId((deps, caller, id, p) =>
+    simulateCommitmentSlip(deps, caller, id, p),
+  ),
   previewEvaluation: withId((deps, caller, id) => previewEvaluation(deps, caller, id)),
   reevaluateCommitment: withId((deps, caller, id) => reevaluateCommitment(deps, caller, id)),
   getSettings: (deps, caller) => getSettings(deps, caller),
+  // Automation Center (administrators only): evidence-based status of every automation.
+  getAutomationStatus: (deps, caller) => getAutomationStatus(deps, caller),
+  getSetupStatus: (deps, caller) => getSetupStatus(deps, caller),
+  // Acceptance setup (administrators only): service desk, request type and customer contacts.
+  getAcceptanceSetup: (deps, caller) => getAcceptanceSetup(deps, caller),
+  listServiceDesks: (deps, caller) => listServiceDesks(deps, caller),
+  listRequestTypes: (deps, caller, p) => listRequestTypes(deps, caller, p['serviceDeskId']),
   updateSettings: (deps, caller, p) => updateSettings(deps, caller, p['settings']),
-  // Demo environment (admins only). Load takes nothing from the client: owners and the synthetic
-  // markers are decided on the server. Reset needs { confirm: true }.
-  getDemoStatus: (deps, caller) => getDemoStatus(deps, caller),
-  loadDemoData: (deps, caller) => loadDemoData(deps, caller),
-  resetDemoData: (deps, caller, p) => resetDemoData(deps, caller, p),
 };
-
-/** The app-wide banner while the demo clock is set: synthetic records only, never real time. */
-async function demoClockBanner(
-  deps: Deps,
-): Promise<{ readonly label: string; readonly date: string } | null> {
-  const demo = await readDemoClock(deps).catch(() => null);
-  return demo === null ? null : { label: DEMO_CLOCK_LABEL, date: formatDate(demo) };
-}
 
 export const API_FUNCTIONS: readonly string[] = Object.keys(HANDLERS);
 

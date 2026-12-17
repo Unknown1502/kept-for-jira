@@ -1,16 +1,4 @@
-import { events, router } from '@forge/bridge';
-import {
-  Box,
-  Button,
-  Heading,
-  Inline,
-  Label,
-  Range,
-  SectionMessage,
-  Stack,
-  Text,
-  useProductContext,
-} from '@forge/react';
+import { events, router, view as bridgeView } from '@forge/bridge';
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -20,7 +8,10 @@ import type {
   SimulatedCommitment,
   SimulationResult,
 } from '../application/issue-context';
+import { riskDisplay } from '../application/presentation/status';
 import { callApi } from './api';
+import { DimensionChips } from './DimensionChips';
+import { dimensionChips } from './horizon-view';
 import {
   clampDelay,
   dateLabel,
@@ -42,10 +33,8 @@ import {
   statusChangeLabel,
   visibleRows,
 } from './issue-view-model';
-import { surface } from './layout';
-import { ErrorBanner, Loading, SlackValue, StatusBadge, StatusLozenge } from './parts';
-import { DeltaTrack } from './PromiseDelta';
-import { riskDisplay } from '../application/presentation/status';
+import { MiniTrack } from './Timeline';
+import { Banner, Btn, ErrorBanner, Loading, RiskPill, SlackValue } from './ui';
 import { retainedNotice } from './view-model';
 
 const statusName = (s: string): string => riskDisplay(s).label;
@@ -59,87 +48,69 @@ function CommitmentRow({
 }): ReactNode {
   const note = evidenceNote(row.evidence);
   return (
-    <Box xcss={surface} testId={`panel-row-${row.reference}`}>
-      <Stack space="space.075">
-        <Inline space="space.100" alignBlock="start" spread="space-between" shouldWrap>
-          <Text weight="semibold" maxLines={2}>
-            {row.customerName}
-          </Text>
-          <StatusBadge display={row.display.risk} />
-        </Inline>
-        <Button
-          appearance="subtle"
-          spacing="none"
-          onClick={() => {
-            onOpen(row.id);
-          }}
-        >
-          {`${row.reference} ${row.title}`}
-        </Button>
-        <DeltaTrack geometry={row.display.mini} size="mini" />
-        <Text size="small" color="color.text.subtle">
-          {row.display.miniName}
-        </Text>
-        <Text>{row.display.promisedLine}</Text>
-        <Inline space="space.200" shouldWrap>
-          <Stack space="space.0">
-            <Text size="small" color="color.text.subtle">
-              Slack
-            </Text>
-            <SlackValue slack={row.display.slack} />
-          </Stack>
-          {row.arrText === undefined ? null : (
-            <Stack space="space.0">
-              <Text size="small" color="color.text.subtle">
-                ARR
-              </Text>
-              <Text
-                color={
-                  row.arr === null || row.arr === undefined ? 'color.text.subtle' : 'color.text'
-                }
-              >
-                {row.arrText}
-              </Text>
-            </Stack>
-          )}
-        </Inline>
-        {row.display.consequence !== null ? (
-          <Text size="small" color="color.text.subtle">
-            {`If missed: ${row.display.consequence}`}
-          </Text>
-        ) : null}
-        {note !== null ? <Text size="small">{note}</Text> : null}
-        <Text size="small">{`Next: ${nextActionText(row.nextAction)}`}</Text>
-      </Stack>
-    </Box>
+    <article className="item stack-sm" data-testid={`panel-row-${row.reference}`}>
+      <div className="row-between" style={{ gap: 8 }}>
+        <span className="strong">{row.customerName}</span>
+        <RiskPill display={row.display.risk} />
+      </div>
+      <Btn
+        kind="link"
+        onClick={() => {
+          onOpen(row.id);
+        }}
+      >
+        {`${row.reference} ${row.title}`}
+      </Btn>
+      <DimensionChips
+        chips={dimensionChips({
+          risk: row.display.risk,
+          lifecycle: row.lifecycle,
+          acceptance: row.acceptance,
+          jira: row.jira,
+        })}
+        risk={row.display.risk}
+      />
+      <MiniTrack geometry={row.display.mini} />
+      <p className="muted sm">{row.display.miniName}</p>
+      <p>{row.display.promisedLine}</p>
+      <div className="row" style={{ gap: 24 }}>
+        <div className="kv">
+          <span className="k">Slack</span>
+          <SlackValue slack={row.display.slack} />
+        </div>
+        {row.arrText === undefined ? null : (
+          <div className="kv">
+            <span className="k">ARR</span>
+            <span className={row.arr === null || row.arr === undefined ? 'muted' : ''}>
+              {row.arrText}
+            </span>
+          </div>
+        )}
+      </div>
+      {row.display.consequence !== null ? (
+        <p className="muted sm">{`If missed: ${row.display.consequence}`}</p>
+      ) : null}
+      {note !== null ? <p className="sm">{note}</p> : null}
+      <p className="sm">{`Next: ${nextActionText(row.nextAction)}`}</p>
+    </article>
   );
 }
 
 function SimulatedRow({ c }: { c: SimulatedCommitment }): ReactNode {
   return (
-    <Box xcss={surface}>
-      <Stack space="space.075">
-        <Text weight="semibold">{`${c.customerName} · ${c.reference}`}</Text>
-        <Text size="small" color="color.text.subtle">
-          {`Promised ${dateLabel(c.dueDate)}`}
-        </Text>
-        <Inline space="space.100" alignBlock="center" shouldWrap>
-          <StatusLozenge status={c.before.status} />
-          <Text>→</Text>
-          <StatusLozenge status={c.after.status} />
-        </Inline>
-        <Text>{statusChangeLabel(c.before.status, c.after.status, statusName)}</Text>
-        <Text>
-          {`Forecast ${dateLabel(c.before.forecastDate, 'none')} → ${dateLabel(c.after.forecastDate, 'none')}`}
-        </Text>
-        <Text>
-          {`Slack ${c.before.slackDays === null ? 'unknown' : String(c.before.slackDays)} → ${c.after.slackDays === null ? 'unknown' : String(c.after.slackDays)} (${slackChangeLabel(c.slackChangeDays)})`}
-        </Text>
-        {c.arrText === undefined ? null : (
-          <Text size="small" color="color.text.subtle">{`ARR ${c.arrText}`}</Text>
-        )}
-      </Stack>
-    </Box>
+    <article className="item stack-sm">
+      <div className="strong">{`${c.customerName} · ${c.reference}`}</div>
+      <div className="muted sm">{`Promised ${dateLabel(c.dueDate)}`}</div>
+      <div className="row">
+        <RiskPill display={riskDisplay(c.before.status)} />
+        <span aria-hidden="true">→</span>
+        <RiskPill display={riskDisplay(c.after.status)} />
+      </div>
+      <p>{statusChangeLabel(c.before.status, c.after.status, statusName)}</p>
+      <p>{`Forecast ${dateLabel(c.before.forecastDate, 'none')} → ${dateLabel(c.after.forecastDate, 'none')}`}</p>
+      <p>{`Slack ${c.before.slackDays === null ? 'unknown' : String(c.before.slackDays)} → ${c.after.slackDays === null ? 'unknown' : String(c.after.slackDays)} (${slackChangeLabel(c.slackChangeDays)})`}</p>
+      {c.arrText === undefined ? null : <p className="muted sm">{`ARR ${c.arrText}`}</p>}
+    </article>
   );
 }
 
@@ -165,70 +136,68 @@ function SimulationPanel({ disabled }: { disabled: boolean }): ReactNode {
   };
 
   return (
-    <Stack space="space.100">
-      <Heading size="small">What if this issue slips?</Heading>
-      <Text size="small" color="color.text.subtle">
+    <section className="stack-sm">
+      <h2>What if this issue slips?</h2>
+      <p className="muted sm">
         Move this issue&apos;s delivery later and see which customer promises it would put at risk.
         Nothing is changed in Jira or in Kept.
-      </Text>
-      <Box>
-        <Label labelFor="slip-delay">{`Delay: ${delayLabel(days)}`}</Label>
-        <Range
+      </p>
+      <label htmlFor="slip-delay" className="label">{`Delay: ${delayLabel(days)}`}</label>
+      <div className="range">
+        <input
           id="slip-delay"
-          name="delay"
+          type="range"
           min={0}
           max={MAX_SLIDER_DAYS}
           step={1}
-          defaultValue={14}
-          onChange={(v: number) => {
-            setDays(clampDelay(v));
+          value={days}
+          onChange={(e) => {
+            setDays(clampDelay(Number(e.target.value)));
           }}
         />
-      </Box>
-      <Inline space="space.100" shouldWrap>
-        <Button appearance="primary" isDisabled={busy || disabled} onClick={() => void run()}>
+      </div>
+      <div className="row">
+        <Btn kind="primary" disabled={busy || disabled} onClick={() => void run()}>
           {`Simulate ${delayLabel(days)}`}
-        </Button>
-        <Button isDisabled={busy || (result === null && error === null)} onClick={reset}>
+        </Btn>
+        <Btn disabled={busy || (result === null && error === null)} onClick={reset}>
           Reset
-        </Button>
-      </Inline>
+        </Btn>
+      </div>
       {busy ? <Loading label="Simulating" /> : null}
       {error === null ? null : <ErrorBanner error={error} />}
-
       {/* Polite live region: always mounted, so a result is announced when its text arrives. */}
-      <Box role="status">
+      <div role="status">
         {result === null ? null : (
-          <Stack space="space.100">
-            <SectionMessage title={SIMULATION_BANNER} appearance="warning">
-              <Text>{simulationAnnouncement(result)}</Text>
-            </SectionMessage>
-          </Stack>
+          <Banner appearance="warning" title={SIMULATION_BANNER} live={false}>
+            {simulationAnnouncement(result)}
+          </Banner>
         )}
-      </Box>
+      </div>
       {result === null ? null : (
-        <Stack space="space.100">
+        <div className="stack-sm">
           {result.currentDeliveryDate !== null && result.hypotheticalDeliveryDate !== null ? (
-            <Text weight="semibold">
+            <p className="strong">
               {`Delivery of ${result.issueKey}: ${dateLabel(result.currentDeliveryDate)} → ${dateLabel(result.hypotheticalDeliveryDate)}`}
-            </Text>
+            </p>
           ) : null}
           {result.commitments.map((c) => (
             <SimulatedRow key={c.id} c={c} />
           ))}
-        </Stack>
+        </div>
       )}
-    </Stack>
+    </section>
   );
 }
 
 /**
- * Jira issue-context panel. `useProductContext()` is `undefined` while Jira is still supplying the
- * context, so that state renders as LOADING, never as an empty commitment list. The data request
- * carries no issue identifier: the server reads the host issue from the platform context.
+ * Jira issue-context panel. The platform context arrives asynchronously, so "not here yet" renders
+ * as LOADING, never as an empty commitment list. The data request carries no issue identifier: the
+ * server reads the host issue from the platform context.
  */
-function hasIssueKey(extension: Record<string, unknown>): boolean {
-  const issue = extension['issue'];
+function hasIssueKey(extension: unknown): boolean {
+  if (typeof extension !== 'object' || extension === null) return false;
+  const issue = (extension as { issue?: unknown }).issue;
   return (
     typeof issue === 'object' &&
     issue !== null &&
@@ -237,13 +206,24 @@ function hasIssueKey(extension: Record<string, unknown>): boolean {
 }
 
 export function IssuePanel(): ReactNode {
-  const context = useProductContext();
+  const [context, setContext] = useState<{ extension?: unknown } | undefined>(undefined);
   const [view, setView] = useState<IssueContextView | null>(null);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadedAt, setLoadedAt] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [openFailed, setOpenFailed] = useState(false);
+
+  useEffect(() => {
+    void bridgeView
+      .getContext()
+      .then((c) => {
+        setContext(c);
+      })
+      .catch(() => {
+        setContext({});
+      });
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -261,7 +241,6 @@ export function IssuePanel(): ReactNode {
   }, []);
 
   const hasIssue = context !== undefined && hasIssueKey(context.extension);
-
   useEffect(() => {
     if (hasIssue) void load();
   }, [hasIssue, load]);
@@ -298,19 +277,30 @@ export function IssuePanel(): ReactNode {
     });
   };
 
-  if (context === undefined) return <Loading label="Loading issue" />;
+  if (context === undefined)
+    return (
+      <div className="page">
+        <Loading label="Loading issue" />
+      </div>
+    );
   if (!hasIssue) {
     return (
-      <SectionMessage title="Open on a Jira issue" appearance="discovery">
-        <Text>This panel shows customer commitments for the issue it is opened on.</Text>
-      </SectionMessage>
+      <div className="page">
+        <Banner appearance="info" title="Open on a Jira issue">
+          This panel shows customer commitments for the issue it is opened on.
+        </Banner>
+      </div>
     );
   }
   if (view === null) {
-    return error !== null ? (
-      <ErrorBanner error={error} onRetry={() => void load()} />
-    ) : (
-      <Loading label="Loading customer commitments" />
+    return (
+      <div className="page">
+        {error !== null ? (
+          <ErrorBanner error={error} onRetry={() => void load()} />
+        ) : (
+          <Loading label="Loading customer commitments" />
+        )}
+      </div>
     );
   }
 
@@ -320,81 +310,74 @@ export function IssuePanel(): ReactNode {
   const hidden = hiddenCount(count, expanded);
 
   return (
-    <Stack space="space.200">
-      <Stack space="space.075">
-        <Inline space="space.100" alignBlock="center" spread="space-between" shouldWrap>
-          <Heading size="small">Kept</Heading>
-          {view.worst !== null ? <StatusBadge display={view.worst} legacy /> : null}
-        </Inline>
-        <Text weight="semibold">{panelHeading(count, view.issueKey)}</Text>
-        <Text size="small" color="color.text.subtle">
-          {`${view.summary} ${view.evaluated}`}
-        </Text>
-      </Stack>
+    <div className="page" style={{ padding: 12 }}>
+      <div className="stack-lg">
+        <div className="stack-sm">
+          <div className="row-between" style={{ gap: 8 }}>
+            <h1 style={{ fontSize: 16 }}>Kept</h1>
+            {view.worst !== null ? <RiskPill display={view.worst} /> : null}
+          </div>
+          <p className="strong">{panelHeading(count, view.issueKey)}</p>
+          <p className="muted sm">{`${view.summary} ${view.evaluated}`}</p>
+        </div>
 
-      {error !== null ? (
-        <SectionMessage appearance="warning" title="Could not refresh">
-          <Stack space="space.100">
-            <Text>{retainedNotice(loadedAt ?? 'earlier')}</Text>
-            <Box>
-              <Button onClick={() => void load()}>Try again</Button>
-            </Box>
-          </Stack>
-        </SectionMessage>
-      ) : null}
-      {banner.kind === 'warning' ? (
-        <SectionMessage appearance="warning">
-          <Text>{banner.message}</Text>
-        </SectionMessage>
-      ) : null}
-      {openFailed ? (
-        <SectionMessage appearance="information">
-          <Text>{OPEN_FAILED}</Text>
-        </SectionMessage>
-      ) : null}
+        {error !== null ? (
+          <Banner appearance="warning" title="Could not refresh">
+            <div className="stack-sm">
+              <span>{retainedNotice(loadedAt ?? 'earlier')}</span>
+              <div>
+                <Btn onClick={() => void load()}>Try again</Btn>
+              </div>
+            </div>
+          </Banner>
+        ) : null}
+        {banner.kind === 'warning' ? <Banner appearance="warning">{banner.message}</Banner> : null}
+        {openFailed ? <Banner appearance="info">{OPEN_FAILED}</Banner> : null}
 
-      {count === 0 ? (
-        <Text color="color.text.subtle">
-          {view.closedCount > 0
-            ? `${String(view.closedCount)} closed or draft commitment(s) are linked.`
-            : 'Link a customer commitment to this issue in Kept to see it here.'}
-        </Text>
-      ) : (
-        <Stack space="space.150">
-          <Text size="small" color="color.text.subtle">
-            Least slack first. Each promise is judged against its own contract date.
-          </Text>
-          {shown.map((row) => (
-            <CommitmentRow key={row.id} row={row} onOpen={open} />
-          ))}
-          {count > shown.length || expanded ? (
-            <Stack space="space.050">
-              {hidden > 0 ? <Text size="small">{moreHint(hidden)}</Text> : null}
-              <Box>
-                <Button
-                  onClick={() => {
-                    setExpanded((e) => !e);
-                  }}
-                >
-                  {expanded ? SHOW_LESS : SHOW_MORE}
-                </Button>
-              </Box>
-            </Stack>
-          ) : null}
-          {view.commitmentsTruncated ? (
-            <Text size="small" color="color.text.subtle">
-              Only the first commitments are shown; open the Kept page for the rest.
-            </Text>
-          ) : null}
-        </Stack>
-      )}
+        {count === 0 ? (
+          <p className="muted">
+            {view.closedCount > 0
+              ? `${String(view.closedCount)} closed or draft commitment(s) are linked.`
+              : 'Link a customer commitment to this issue in Kept to see it here.'}
+          </p>
+        ) : (
+          <div className="stack">
+            <p className="muted sm">
+              Least slack first. Each promise is judged against its own contract date.
+            </p>
+            {shown.map((row) => (
+              <CommitmentRow key={row.id} row={row} onOpen={open} />
+            ))}
+            {count > shown.length || expanded ? (
+              <div className="stack-sm">
+                {hidden > 0 ? <p className="sm">{moreHint(hidden)}</p> : null}
+                <div>
+                  <Btn
+                    onClick={() => {
+                      setExpanded((e) => !e);
+                    }}
+                  >
+                    {expanded ? SHOW_LESS : SHOW_MORE}
+                  </Btn>
+                </div>
+              </div>
+            ) : null}
+            {view.commitmentsTruncated ? (
+              <p className="muted sm">
+                Only the first commitments are shown; open the Kept page for the rest.
+              </p>
+            ) : null}
+          </div>
+        )}
 
-      <SimulationPanel disabled={count === 0} />
-      <Inline space="space.100" alignBlock="center">
-        <Button isDisabled={loading} onClick={() => void load()}>
-          {loading ? 'Refreshing…' : 'Refresh'}
-        </Button>
-      </Inline>
-    </Stack>
+        <SimulationPanel disabled={count === 0} />
+
+        <div className="row">
+          <Btn disabled={loading} onClick={() => void load()}>
+            {loading ? 'Refreshing…' : 'Refresh'}
+          </Btn>
+        </div>
+      </div>
+    </div>
   );
 }

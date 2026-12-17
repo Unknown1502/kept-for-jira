@@ -160,6 +160,36 @@ describe('2. ARR never reaches an unauthorised user', () => {
     }
   });
 
+  it('is absent from the V2 view payloads (ledger, detail page, risk queue) for a viewer', async () => {
+    const s = setup();
+    const { id } = await seed(s);
+    for (const [name, payload] of [
+      ['getLedgerView', {}],
+      ['getCommitmentView', { id }],
+      ['getRiskQueue', {}],
+    ] as const) {
+      const r = await call(s.deps(VIEWER_ID), VIEWER_ID, name, payload);
+      expect(r.ok, name).toBe(true);
+      const text = JSON.stringify(r);
+      // No recorded value and no money figure of any kind for a viewer. The only `arr` key the V2
+      // views may carry is the "Restricted" marker, which holds no value and does not say whether
+      // one is recorded.
+      for (const secret of SENSITIVE.filter((x) => x !== '"arr"'))
+        expect(text, name).not.toContain(secret);
+      expect(text, name).not.toMatch(/\$\d|exposure|beforeJson|afterJson/);
+      expect(text, name).not.toMatch(/"arr":(?!\{"kind":"restricted","text":"Restricted"\})/);
+    }
+  });
+
+  it('the same V2 payloads do carry ARR for an editor, so the check above is not vacuous', async () => {
+    const s = setup();
+    const { id } = await seed(s);
+    const detail = JSON.stringify(
+      await call(s.deps(EDITOR_ID), EDITOR_ID, 'getCommitmentView', { id }),
+    );
+    expect(detail).toMatch(/\$240,000|24000000/);
+  });
+
   it('is present for an editor (so the redaction above is not vacuous)', async () => {
     const s = setup();
     const { id } = await seed(s);

@@ -29,7 +29,6 @@ import { createForgeSqlExecutor } from '../../../src/infrastructure/forge-sql/sq
 import {
   createNotConnectedFacts,
   NotConnectedError,
-  notConnectedAcceptanceGateway,
   notConnectedIssues,
   notConnectedNotifier,
   notConnectedPropertyWriter,
@@ -172,9 +171,6 @@ describe('not-connected adapters never pretend', () => {
       }),
     ).toEqual({ delivered: false, reason: 'NOT_CONNECTED' });
     await expect(notConnectedPropertyWriter.write('1', null)).rejects.toBeInstanceOf(
-      NotConnectedError,
-    );
-    await expect(notConnectedAcceptanceGateway.createRequest({} as never)).rejects.toBeInstanceOf(
       NotConnectedError,
     );
     await expect(notConnectedQueue.enqueue('c', 'r')).rejects.toThrow('not connected');

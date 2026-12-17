@@ -5,6 +5,7 @@ import type {
   IssueSummary,
   KeptIssueProperty,
   Logger,
+  ProjectDirectory,
 } from '../../application/ports';
 import { asRecord, failureOf, withRetry } from './jira-gateway';
 import type { JiraGateway, Sleep } from './jira-gateway';
@@ -62,14 +63,26 @@ export function createJiraIssueDirectory(options: {
       }
     },
 
-    async search(asAccountId, query, limit) {
+    async search(asAccountId, query, limit, projectKey = null) {
       if (asAccountId !== options.invokerAccountId) return { ok: false, reason: 'FETCH_FAILED' };
+      if (projectKey !== null && !PROJECT_KEY_RE.test(projectKey)) {
+        return { ok: false, reason: 'FETCH_FAILED' };
+      }
       try {
         const response = await withRetry(
           () =>
             gateway.searchIssues('user', {
-              jql: buildSearchJql(query),
-              fields: ['summary', 'issuetype', 'status', 'project'],
+              jql: buildSearchJql(query, projectKey),
+              fields: [
+                'summary',
+                'issuetype',
+                'status',
+                'project',
+                'assignee',
+                'duedate',
+                'fixVersions',
+                'parent',
+              ],
               maxResults: Math.min(Math.max(limit, 1), 25),
             }),
           sleep,
@@ -93,6 +106,10 @@ export function createJiraIssueDirectory(options: {
             issueType: text(asRecord(fields?.['issuetype']), 'name') ?? 'Issue',
             statusName: text(asRecord(fields?.['status']), 'name') ?? 'Unknown',
             projectKey: text(asRecord(fields?.['project']), 'key') ?? '',
+            assigneeName: text(asRecord(fields?.['assignee']), 'displayName'),
+            dueDate: dateText(fields?.['duedate']),
+            fixVersions: versionsOf(fields?.['fixVersions']),
+            parentKey: text(asRecord(fields?.['parent']), 'key'),
           });
         }
         return { ok: true, issues: found };
@@ -105,17 +122,84 @@ export function createJiraIssueDirectory(options: {
 }
 
 const KEY_RE = /^[A-Za-z][A-Za-z0-9_]*-\d+$/;
+/** A Jira project key: validated before it is ever placed in JQL. */
+export const PROJECT_KEY_RE = /^[A-Z][A-Z0-9_]{1,49}$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function dateText(value: unknown): string | null {
+  return typeof value === 'string' && DATE_RE.test(value) ? value : null;
+}
+
+function versionsOf(value: unknown): IssueSummary['fixVersions'] {
+  if (!Array.isArray(value)) return [];
+  const out: { name: string; releaseDate: string | null }[] = [];
+  for (const entry of value.slice(0, 10)) {
+    const record = asRecord(entry);
+    const name = text(record, 'name');
+    if (name !== null) out.push({ name, releaseDate: dateText(record?.['releaseDate']) });
+  }
+  return out;
+}
 
 /**
  * User text is never concatenated into JQL as-is: a key becomes an exact key match, anything else a
  * quoted text search with backslash and quote escaped. Control characters are dropped.
  */
-export function buildSearchJql(query: string): string {
+export function buildSearchJql(query: string, projectKey: string | null = null): string {
   const trimmed = query.trim().slice(0, 100);
-  if (KEY_RE.test(trimmed)) return `key = "${trimmed.toUpperCase()}"`;
+  const scope =
+    projectKey !== null && PROJECT_KEY_RE.test(projectKey) ? `project = "${projectKey}"` : null;
+  if (KEY_RE.test(trimmed)) {
+    const byKey = `key = "${trimmed.toUpperCase()}"`;
+    return scope === null ? byKey : `${scope} AND ${byKey}`;
+  }
+  if (trimmed === '') return `${scope ?? 'created >= -3650d'} ORDER BY updated DESC`;
   // eslint-disable-next-line no-control-regex
   const cleaned = trimmed.replace(/[\u0000-\u001f]/g, ' ').replace(/(["\\])/g, '\\$1');
-  return `summary ~ "${cleaned}" ORDER BY updated DESC`;
+  const text = `summary ~ "${cleaned}"`;
+  return `${scope === null ? text : `${scope} AND ${text}`} ORDER BY updated DESC`;
+}
+
+/** Lists browsable projects as the invoking user (Jira applies Browse Projects permission). */
+export function createJiraProjectDirectory(options: {
+  readonly gateway: JiraGateway;
+  readonly invokerAccountId: string;
+  readonly sleep: Sleep;
+  readonly logger: Logger;
+}): ProjectDirectory {
+  const { gateway, sleep, logger } = options;
+  return {
+    async list(asAccountId, query, limit) {
+      if (asAccountId !== options.invokerAccountId) return { ok: false, reason: 'FETCH_FAILED' };
+      try {
+        const response = await withRetry(
+          () =>
+            gateway.searchProjects('user', {
+              query: query.trim().slice(0, 100),
+              startAt: 0,
+              maxResults: Math.min(Math.max(limit, 1), 50),
+            }),
+          sleep,
+        );
+        if (response.status < 200 || response.status >= 300) {
+          return { ok: false, reason: failureOf(response.status) };
+        }
+        const values = asRecord(response.body)?.['values'];
+        if (!Array.isArray(values)) return { ok: false, reason: 'FETCH_FAILED' };
+        const projects: { key: string; name: string }[] = [];
+        for (const entry of values) {
+          const record = asRecord(entry);
+          const key = text(record, 'key');
+          if (key === null || !PROJECT_KEY_RE.test(key)) continue;
+          projects.push({ key, name: text(record, 'name') ?? key });
+        }
+        return { ok: true, projects };
+      } catch {
+        logger.error('jira.projects_failed', {});
+        return { ok: false, reason: 'FETCH_FAILED' };
+      }
+    },
+  };
 }
 
 /**

@@ -62,13 +62,13 @@ describe('ledger summary sentence and rows (demo step 1, editor)', () => {
     expect(JSON.stringify(v.rows)).not.toContain('$0');
   });
 
-  it('stats, chips, customers and the demo clock label', async () => {
+  it('stats, chips, customers', async () => {
     const v = await view(await createDemoWorld());
     expect(v.stats).toEqual({
       fulfilledOnTime: { count: 0, refs: [] },
       missed: { count: 1, refs: ['C-105'] },
       nextContract: { date: 'Jan 31, 2027', reference: 'C-101' },
-      evaluated: 'Dec 16, 2026 · demo clock',
+      evaluated: 'Dec 16, 2026',
     });
     expect(v.chips.map((c) => [c.bucket, c.count])).toEqual([
       ['ALL', 5],
@@ -82,7 +82,7 @@ describe('ledger summary sentence and rows (demo step 1, editor)', () => {
     // Chips pair a glyph with the word, never colour alone.
     for (const chip of v.chips.slice(1)) expect(chip.glyph).not.toBeNull();
     expect(v.customers).toEqual(['Acme Health', 'Globex Logistics', 'Initech', 'Umbrella Retail']);
-    expect(v.todayLabel).toBe('Today Dec 16, demo clock');
+    expect(v.todayLabel).toBe('Today Dec 16');
     expect(v.rows.every((r) => r.isSynthetic)).toBe(true);
   });
 
@@ -162,6 +162,8 @@ describe('query parsing (untrusted payload)', () => {
       search: '',
       customer: null,
       due: 'ANY',
+      linked: 'ANY',
+      owner: 'ANY',
       sort: 'urgency',
       direction: 'asc',
       page: 1,
@@ -190,6 +192,8 @@ describe('query parsing (untrusted payload)', () => {
         search: `  ${'x'.repeat(150)}  `,
         customer: 'Initech',
         due: 'NEXT_90',
+        linked: 'LINKED',
+        owner: 'ME',
         sort: 'slack',
         direction: 'desc',
         page: 3,
@@ -199,6 +203,8 @@ describe('query parsing (untrusted payload)', () => {
       search: 'x'.repeat(100),
       customer: 'Initech',
       due: 'NEXT_90',
+      linked: 'LINKED',
+      owner: 'ME',
       sort: 'slack',
       direction: 'desc',
       page: 3,
@@ -306,5 +312,92 @@ describe('edge states', () => {
       slack: { figure: '+61 days', words: 'Delivered 61 days before the date' },
     });
     expect(v.chips.map((c) => c.bucket)).toContain('FULFILLED');
+  });
+});
+
+describe('the four state dimensions per row (Horizon Matrix chips)', () => {
+  it('carries Jira key and status words, and no acceptance before delivery', async () => {
+    const v = await view(await createDemoWorld());
+    const by = (ref: string) => v.rows.find((r) => r.reference === ref);
+    expect(by('C-105')?.jira).toEqual([{ key: 'PLAT-31', status: 'In Progress' }]);
+    expect(by('C-103')?.jira).toEqual([]);
+    // Jira's own status words only where Jira gave them; a key without one stays a bare key.
+    expect(by('C-101')?.jira.map((j) => j.key)).toEqual(['PLAT-12']);
+    for (const r of v.rows) expect(r.acceptance).toBe('Not requested');
+  });
+
+  it('shows Awaiting response once delivery is detected, and Accepted after the customer confirms', async () => {
+    const delivered = await view(await demoAtStep(7));
+    expect(delivered.rows.find((r) => r.reference === 'C-102')?.acceptance).toBe(
+      'Awaiting response',
+    );
+    const fulfilled = await view(await demoAtStep(9));
+    expect(fulfilled.rows.find((r) => r.reference === 'C-102')?.acceptance).toBe('Accepted');
+  });
+
+  it('keeps the keys and says nothing of status when Jira cannot be read', async () => {
+    const d = await createDemoWorld();
+    d.world.deps.facts.read = () => Promise.reject(new Error('Jira down'));
+    const v = await view(d);
+    const c105 = v.rows.find((r) => r.reference === 'C-105');
+    expect(c105?.jira).toEqual([{ key: 'PLAT-31', status: null }]);
+  });
+
+  it('a viewer gets the same dimensions and still no ARR value', async () => {
+    const v = await view(await createDemoWorld(), VIEWER);
+    expect(v.rows.every((r) => r.arr.kind !== 'value')).toBe(true);
+    expect(JSON.stringify(v)).not.toMatch(/\$\d/);
+  });
+});
+
+describe('ledger filters by linked Jira work and by owner', () => {
+  const refs = (v: LedgerView): string[] => v.rows.map((r) => r.reference).sort();
+
+  it('splits the ledger exactly into linked and unlinked, and ANY returns both', async () => {
+    const d = await createDemoWorld();
+    const all = await view(d);
+    const linked = await view(d, ED, { linked: 'LINKED' });
+    const unlinked = await view(d, ED, { linked: 'UNLINKED' });
+    expect(linked.rows.every((r) => r.jira.length > 0)).toBe(true);
+    expect(unlinked.rows.every((r) => r.jira.length === 0)).toBe(true);
+    expect([...refs(linked), ...refs(unlinked)].sort()).toEqual(refs(all));
+    expect(unlinked.rows.length).toBeGreaterThan(0);
+    expect(linked.rows.length).toBeGreaterThan(0);
+  });
+
+  it('owner ME keeps only what the caller owns; a caller who owns nothing sees none', async () => {
+    const d = await createDemoWorld();
+    const mine = await view(d, { accountId: DEMO.acmeCsm }, { owner: 'ME' });
+    expect(refs(mine)).toEqual(['C-101']);
+    const nobody = await view(d, ED, { owner: 'ME' });
+    expect(nobody.rows).toEqual([]);
+    expect(nobody.matching).toBe(0);
+    expect(nobody.total).toBe(5);
+  });
+
+  it('sorts by forecast date and by recent change, in both directions', async () => {
+    const d = await createDemoWorld();
+    const asc = await view(d, ED, { sort: 'forecastDate', direction: 'asc' });
+    const desc = await view(d, ED, { sort: 'forecastDate', direction: 'desc' });
+    expect(refs(asc)).toEqual(refs(desc));
+    // No forecast yet counts as most urgent, so it comes first ascending; the latest forecast last.
+    expect(asc.rows.slice(0, 2).map((r) => r.forecast.date)).toEqual([
+      'No forecast',
+      'No forecast',
+    ]);
+    expect(asc.rows.at(-1)?.reference).toBe('C-102');
+    expect(desc.rows[0]?.reference).toBe('C-102');
+    const updated = await view(d, ED, { sort: 'updated', direction: 'desc' });
+    expect(updated.rows).toHaveLength(5);
+  });
+
+  it('rejects unknown linked, owner and sort values by falling back to the defaults', () => {
+    const q = parseLedgerQuery({ linked: 'maybe', owner: 'SOMEONE', sort: 'owner' });
+    expect(q).toMatchObject({ linked: 'ANY', owner: 'ANY', sort: 'urgency' });
+    expect(parseLedgerQuery({ linked: 'UNLINKED', owner: 'ME', sort: 'updated' })).toMatchObject({
+      linked: 'UNLINKED',
+      owner: 'ME',
+      sort: 'updated',
+    });
   });
 });

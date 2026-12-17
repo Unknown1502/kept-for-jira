@@ -1,24 +1,11 @@
-import {
-  Button,
-  ButtonGroup,
-  DatePicker,
-  ErrorMessage,
-  HelperMessage,
-  Inline,
-  Label,
-  RequiredAsterisk,
-  Stack,
-  TextArea,
-  Textfield,
-  UserPicker,
-} from '@forge/react';
-import { useState } from 'react';
+import { requestJira } from '@forge/bridge';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { EditorCommitmentView } from '../application/views';
 import { callApi } from './api';
-import { ErrorBanner, eventText, PageHeader } from './parts';
-import type { TextEvent } from './parts';
+import { Banner, Btn, ErrorBanner, Field, FormSection, PageHeader, valueOf } from './ui';
+import { useDebounced } from './use-debounced';
 import { buildCommitmentPayload, diffPatch, EMPTY_FORM, minorUnitsToInput } from './view-model';
 import type { CommitmentFormState, FieldErrors } from './view-model';
 
@@ -45,26 +32,140 @@ function toForm(c: EditorCommitmentView, currency: string): CommitmentFormState 
   };
 }
 
-function Field(props: {
-  readonly label: string;
-  readonly id: string;
-  readonly required?: boolean;
-  readonly error?: string | undefined;
-  readonly help?: string;
-  readonly children: ReactNode;
+interface PickedUser {
+  readonly accountId: string;
+  readonly displayName: string;
+}
+
+/** Reads Jira's user-picker answer defensively: anything unexpected is "no users". */
+function usersFrom(body: unknown): PickedUser[] {
+  const list = (body as { users?: unknown } | null)?.users;
+  if (!Array.isArray(list)) return [];
+  const out: PickedUser[] = [];
+  for (const u of list as unknown[]) {
+    const r = u as { accountId?: unknown; displayName?: unknown };
+    if (typeof r.accountId === 'string' && typeof r.displayName === 'string') {
+      out.push({ accountId: r.accountId, displayName: r.displayName });
+    }
+  }
+  return out.slice(0, 8);
+}
+
+/**
+ * Picks the owner (who is notified). Search runs as the signed-in user through Jira's own user
+ * picker, so it only offers people that user may see. If search is unavailable the field becomes a
+ * plain account-id box; the server accepts only a well-formed Atlassian account id either way.
+ */
+function OwnerPicker({
+  value,
+  error,
+  onPick,
+}: {
+  value: string;
+  error: string | undefined;
+  onPick: (accountId: string) => void;
 }): ReactNode {
+  const [text, setText] = useState('');
+  const [label, setLabel] = useState<string | null>(null);
+  const [results, setResults] = useState<PickedUser[]>([]);
+  const [failed, setFailed] = useState(false);
+  const q = useDebounced(text, 300).trim();
+
+  useEffect(() => {
+    if (failed || q.length < 2) {
+      setResults([]);
+      return;
+    }
+    let live = true;
+    void requestJira(`/rest/api/3/user/picker?query=${encodeURIComponent(q)}&maxResults=8`)
+      .then(async (r) => {
+        if (!r.ok) throw new Error('search failed');
+        const users = usersFrom(await r.json());
+        if (live) setResults(users);
+      })
+      .catch(() => {
+        if (live) setFailed(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [q, failed]);
+
   return (
-    <Stack space="space.050">
-      <Label labelFor={props.id}>
-        {props.label}
-        {props.required === true ? <RequiredAsterisk /> : null}
-      </Label>
-      {props.children}
-      {props.error !== undefined ? <ErrorMessage>{props.error}</ErrorMessage> : null}
-      {props.error === undefined && props.help !== undefined ? (
-        <HelperMessage>{props.help}</HelperMessage>
-      ) : null}
-    </Stack>
+    <Field
+      id="ownerAccountId"
+      label="Owner"
+      required
+      error={error}
+      help={
+        failed
+          ? 'User search is not available here. Enter the owner’s Atlassian account id.'
+          : 'Receives the notifications. Search by name or email.'
+      }
+    >
+      {value !== '' ? (
+        <div className="row" data-testid="owner-selected">
+          <span className="chip">
+            <span>Owner:</span>
+            <b>{label ?? value}</b>
+          </span>
+          <Btn
+            kind="subtle"
+            onClick={() => {
+              setLabel(null);
+              onPick('');
+            }}
+          >
+            Change
+          </Btn>
+        </div>
+      ) : failed ? (
+        <input
+          id="ownerAccountId"
+          className="input"
+          value={text}
+          aria-invalid={error !== undefined}
+          onChange={(e) => {
+            setText(valueOf(e));
+            onPick(valueOf(e).trim());
+          }}
+        />
+      ) : (
+        <div className="stack-sm">
+          <input
+            id="ownerAccountId"
+            className="input"
+            type="search"
+            autoComplete="off"
+            value={text}
+            placeholder="Search people"
+            aria-invalid={error !== undefined}
+            onChange={(e) => {
+              setText(valueOf(e));
+            }}
+          />
+          {results.length > 0 ? (
+            <ul className="trail" aria-label="People">
+              {results.map((u) => (
+                <li key={u.accountId}>
+                  <Btn
+                    kind="link"
+                    onClick={() => {
+                      setLabel(u.displayName);
+                      setText('');
+                      setResults([]);
+                      onPick(u.accountId);
+                    }}
+                  >
+                    {u.displayName}
+                  </Btn>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      )}
+    </Field>
   );
 }
 
@@ -75,19 +176,23 @@ export function CommitmentForm({ existing, currency, onDone, onCancel }: Props):
   const [errors, setErrors] = useState<FieldErrors>({});
   const [failure, setFailure] = useState<{ code: string; message: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  /** Set when the Draft was saved but activating it failed, so a retry cannot create a copy. */
+  const [savedId, setSavedId] = useState<string | null>(null);
 
   const set = (key: keyof CommitmentFormState) => (value: string) => {
     setForm((f) => ({ ...f, [key]: value }));
   };
   const text = (key: keyof CommitmentFormState) => ({
     id: key,
-    defaultValue: form[key],
-    onChange: (e: TextEvent) => {
-      set(key)(eventText(e));
+    className: 'input',
+    value: form[key],
+    'aria-invalid': errors[key] !== undefined,
+    onChange: (e: { target: { value: string } }) => {
+      set(key)(valueOf(e));
     },
   });
 
-  const submit = async (): Promise<void> => {
+  const submit = async (activate = false): Promise<void> => {
     setFailure(null);
     const built = buildCommitmentPayload(form, currency);
     if (!built.ok) {
@@ -105,6 +210,21 @@ export function CommitmentForm({ existing, currency, onDone, onCancel }: Props):
             patch: diffPatch(existing as unknown as Record<string, unknown>, built.body),
             reason: reason.trim() === '' ? undefined : reason.trim(),
           });
+    if (result.ok && activate && existing === null) {
+      // The Draft exists now; activation is a second step on the saved commitment.
+      const activated = await callApi<unknown>('activateCommitment', {
+        id: result.data.id,
+        expectedRowVersion: result.data.rowVersion,
+      });
+      setSaving(false);
+      if (activated.ok) {
+        onDone(result.data.id);
+      } else {
+        setSavedId(result.data.id);
+        setFailure(activated.error);
+      }
+      return;
+    }
     setSaving(false);
     if (result.ok) {
       onDone(result.data.id);
@@ -119,96 +239,150 @@ export function CommitmentForm({ existing, currency, onDone, onCancel }: Props):
   };
 
   const dueDateChanged = existing !== null && form.dueDate !== existing.dueDate;
+  const errorCount = Object.keys(errors).length;
 
   return (
-    <Stack space="space.200">
-      <PageHeader title={existing === null ? 'New commitment' : 'Edit commitment'} />
+    <form
+      className="stack-lg form-narrow"
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+      }}
+    >
+      <PageHeader
+        title={existing === null ? 'New commitment' : 'Edit commitment'}
+        subtitle="What was promised, by when, and who answers for it. Kept forecasts the rest from Jira."
+      />
+      {savedId !== null ? (
+        <Banner appearance="warning" title="Saved as a Draft, not activated">
+          The commitment was saved. Activating it failed; open the Draft to try again.
+        </Banner>
+      ) : null}
       {failure !== null ? <ErrorBanner error={failure} /> : null}
 
-      <Field label="Customer" id="customerName" required error={errors['customerName']}>
-        <Textfield {...text('customerName')} />
-      </Field>
-      <Field
-        label="Commitment"
-        id="title"
-        required
-        error={errors['title']}
-        help="What exactly was promised?"
+      <FormSection title="The promise" note="What the customer was told and the contractual date.">
+        <div className="form-grid">
+          <Field id="customerName" label="Customer" required error={errors['customerName']}>
+            <input {...text('customerName')} />
+          </Field>
+          <Field
+            id="title"
+            label="Commitment"
+            required
+            error={errors['title']}
+            help="What exactly was promised?"
+          >
+            <input {...text('title')} />
+          </Field>
+          <Field
+            id="dueDate"
+            label="Due date"
+            required
+            error={errors['dueDate']}
+            help="The contractual date, no time zone."
+          >
+            <input {...text('dueDate')} type="date" />
+          </Field>
+          {dueDateChanged ? (
+            <Field
+              id="reason"
+              label="Reason for moving the date"
+              required
+              error={errors['reason']}
+              help="Required. The original date stays in the history."
+            >
+              <input
+                id="reason"
+                className="input"
+                value={reason}
+                onChange={(e) => {
+                  setReason(valueOf(e));
+                }}
+              />
+            </Field>
+          ) : null}
+          <Field id="graceDays" label="Grace days" error={errors['graceDays']}>
+            <input {...text('graceDays')} inputMode="numeric" />
+          </Field>
+        </div>
+      </FormSection>
+
+      <FormSection
+        title="Ownership and context"
+        note="Who is notified, what is at stake and where the promise is written."
       >
-        <Textfield {...text('title')} />
-      </Field>
-      <Field
-        label="Due date"
-        id="dueDate"
-        required
-        error={errors['dueDate']}
-        help="The contractual date, no time zone."
-      >
-        <DatePicker id="dueDate" defaultValue={form.dueDate} onChange={set('dueDate')} />
-      </Field>
-      {dueDateChanged ? (
-        <Field
-          label="Reason for moving the date"
-          id="reason"
-          required
-          error={errors['reason']}
-          help="Required. The original date stays in the history."
-        >
-          <Textfield
-            id="reason"
-            defaultValue={reason}
-            onChange={(e: TextEvent) => {
-              setReason(eventText(e));
+        <div className="form-grid">
+          <Field
+            id="arr"
+            label={`ARR (${currency})`}
+            error={errors['arr']}
+            help="Annual recurring revenue at stake. Visible to Commitment Editors only."
+          >
+            <input {...text('arr')} inputMode="decimal" />
+          </Field>
+          <OwnerPicker
+            value={form.ownerAccountId}
+            error={errors['ownerAccountId']}
+            onPick={set('ownerAccountId')}
+          />
+          <Field id="consequence" label="Consequence if missed" error={errors['consequence']}>
+            <input {...text('consequence')} />
+          </Field>
+          <Field id="sourceRef" label="Contract reference" error={errors['sourceRef']}>
+            <input {...text('sourceRef')} />
+          </Field>
+        </div>
+        <Field id="description" label="Notes" error={errors['description']}>
+          <textarea
+            id="description"
+            className="textarea"
+            value={form.description}
+            aria-invalid={errors['description'] !== undefined}
+            onChange={(e) => {
+              set('description')(valueOf(e));
             }}
           />
         </Field>
-      ) : null}
-      <Field label="Grace days" id="graceDays" error={errors['graceDays']}>
-        <Textfield {...text('graceDays')} />
-      </Field>
-      <Field
-        label={`ARR (${currency})`}
-        id="arr"
-        required
-        error={errors['arr']}
-        help="Annual recurring revenue at stake. Visible to Commitment Editors only."
-      >
-        <Textfield {...text('arr')} />
-      </Field>
-      <Field
-        label="Owner"
-        id="ownerAccountId"
-        required
-        error={errors['ownerAccountId']}
-        help="Receives the notifications."
-      >
-        <UserPicker
-          label="Owner"
-          name="ownerAccountId"
-          {...(existing === null ? {} : { defaultValue: existing.ownerAccountId })}
-          onChange={(user: { id: string } | null) => {
-            set('ownerAccountId')(user?.id ?? '');
-          }}
-        />
-      </Field>
-      <Field label="Consequence if missed" id="consequence" error={errors['consequence']}>
-        <Textfield {...text('consequence')} />
-      </Field>
-      <Field label="Contract reference" id="sourceRef" error={errors['sourceRef']}>
-        <Textfield {...text('sourceRef')} />
-      </Field>
-      <Field label="Notes" id="description" error={errors['description']}>
-        <TextArea {...text('description')} />
-      </Field>
+      </FormSection>
 
-      <Inline space="space.100">
-        <ButtonGroup>
-          <Button appearance="primary" isDisabled={saving} onClick={() => void submit()}>
-            {saving ? 'Saving...' : existing === null ? 'Create commitment' : 'Save changes'}
-          </Button>
-          <Button onClick={onCancel}>Cancel</Button>
-        </ButtonGroup>
-      </Inline>
-    </Stack>
+      {errorCount > 0 ? (
+        <Banner
+          appearance="error"
+          title={`Fix ${String(errorCount)} ${errorCount === 1 ? 'field' : 'fields'} to save`}
+        >
+          Nothing has been saved yet.
+        </Banner>
+      ) : null}
+
+      <div className="row">
+        {savedId !== null ? (
+          <Btn
+            kind="primary"
+            onClick={() => {
+              onDone(savedId);
+            }}
+          >
+            Open the Draft
+          </Btn>
+        ) : existing === null ? (
+          <>
+            <Btn kind="primary" disabled={saving} onClick={() => void submit(true)}>
+              {saving ? 'Saving...' : 'Save and activate'}
+            </Btn>
+            <Btn disabled={saving} onClick={() => void submit()}>
+              Save as Draft
+            </Btn>
+            <Btn onClick={onCancel}>Cancel</Btn>
+          </>
+        ) : (
+          <>
+            <Btn kind="primary" disabled={saving} onClick={() => void submit()}>
+              {saving ? 'Saving...' : 'Save changes'}
+            </Btn>
+            <Btn onClick={onCancel}>Cancel</Btn>
+          </>
+        )}
+      </div>
+    </form>
   );
 }

@@ -16,7 +16,7 @@ import {
   renegotiateCommitment,
 } from '../../src/application/ledger-service';
 import { recomputeCommitment } from '../../src/application/recompute';
-import { seedDemoScenario } from '../../src/application/seed';
+import { seedDemoScenario } from '../helpers/seed';
 import { deterministicUuid } from '../../src/domain/shared/ids';
 import { facts, issue, version } from '../helpers/builders';
 import { makeWorld } from '../helpers/fakes';

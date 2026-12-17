@@ -113,7 +113,6 @@ function where(filter: CommitmentFilter): { clause: string; params: SqlValue[] }
     parts.push('due_date <= ?');
     params.push(filter.dueTo);
   }
-  if (filter.includeSynthetic === false) parts.push('is_synthetic = 0');
   return { clause: parts.length === 0 ? '' : `WHERE ${parts.join(' AND ')}`, params };
 }
 
@@ -310,14 +309,5 @@ export class SqlCommitmentRepository implements CommitmentRepository {
       [reference],
     );
     return rows.map(rowToCommitment);
-  }
-
-  async deleteSynthetic(id: string): Promise<boolean> {
-    // The flag is part of the statement: a genuine row is never matched, whatever the caller did.
-    const result = await this.db.execute(
-      'DELETE FROM commitment WHERE id = ? AND is_synthetic = 1 AND pending_audit IS NULL',
-      [id],
-    );
-    return result.affectedRows > 0;
   }
 }

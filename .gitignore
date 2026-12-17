@@ -2,6 +2,9 @@
 node_modules/
 dist/
 build/
+
+# Custom UI bundle: built by `npm run build:ui` before `forge deploy`, never committed
+static/
 coverage/
 *.tsbuildinfo
 *.tgz

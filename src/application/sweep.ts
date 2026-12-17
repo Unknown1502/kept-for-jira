@@ -1,3 +1,4 @@
+import { LAST_SWEEP_KEY, recordRun } from './automation-record';
 import { repairInbox } from './event-pipeline';
 import { repairIssueProperties } from './issue-property-sync';
 import { repairNotifications } from './notifications';
@@ -130,7 +131,7 @@ export async function dailySweep(deps: Deps, correlationId: string): Promise<Swe
     auditsUnsettled: flushed.failed,
     correlationId,
   });
-  return {
+  const summary: SweepSummary = {
     examined,
     evaluated,
     statusChanges,
@@ -139,6 +140,9 @@ export async function dailySweep(deps: Deps, correlationId: string): Promise<Swe
     auditsUnsettled: flushed.failed,
     ...repairs,
   };
+  // The Automation Center reads this: counters only, written last so it proves the sweep finished.
+  await recordRun(deps.settings, LAST_SWEEP_KEY, deps.clock.now(), { ...summary });
+  return summary;
 }
 
 /** Event handlers stay thin: map a Jira issue to affected commitments and enqueue them. */

@@ -195,6 +195,10 @@ describe('delivery and forecast source', () => {
     expect(
       forecastSource(loaded({ links: [link('PLAT-31')], history: [ev(at, 'UNKNOWN', null)] })),
     ).toBeNull();
+    // A delivered promise is not "in progress".
+    expect(
+      forecastSource(loaded({ links: [link('PLAT-31')], history: [ev(at, 'DELIVERED', null)] })),
+    ).toBeNull();
     expect(forecastSourceLong(loaded())).toBeNull();
   });
 });

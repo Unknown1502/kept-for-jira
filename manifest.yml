@@ -3,8 +3,7 @@ modules:
     - key: kept-ledger-page
       title: Kept
       description: Customer commitment ledger
-      resource: ledger-ui
-      render: native
+      resource: kept-ui
       resolver:
         function: kept-resolver
       # Sidebar subpages. Jira only changes the page URL; the app reads it (src/frontend/routes.ts).
@@ -19,10 +18,22 @@ modules:
       title: Customer commitments
       label: Kept
       description: Customer promises that depend on this issue, with a what-if delivery slip
-      resource: issue-panel-ui
-      render: native
+      resource: kept-ui
       resolver:
         function: kept-resolver
+  # Customer acceptance: the panel a portal customer sees on their own delivery-confirmation request.
+  # Only the `customer` account type may run it (never anonymous or other unlicensed users); the
+  # resolver additionally requires the caller to be that request's recorded reporter.
+  # Customers can only run the app when its distribution status is "Sharing" (or "Sharing within
+  # organization") in the developer console; that is a console setting, not a manifest one.
+  jiraServiceManagement:portalRequestDetail:
+    - key: kept-portal-acceptance
+      title: Delivery confirmation
+      resource: kept-ui
+      resolver:
+        function: kept-resolver
+      unlicensedAccess:
+        - customer
   # Derived index maintained by Kept (SQL stays the source of truth). Enables
   #   keptActive > 0 ORDER BY keptDue
   # JQL indexing behaviour and latency are NOT verified on a live site.
@@ -122,18 +133,23 @@ modules:
     - key: jira-version-merged
       handler: functions/triggers/jira-events.versionMerged
 resources:
-  - key: ledger-ui
-    path: src/frontend/index.tsx
-  - key: issue-panel-ui
-    path: src/frontend/issue-panel.tsx
+  # Custom UI: one bundle (src/frontend, built by `npm run build:ui` into static/kept-ui) serves the
+  # global page and the issue panel; it reads the Jira module it was opened from.
+  - key: kept-ui
+    path: static/kept-ui
 permissions:
   scopes:
     # Read the invoking user's own groups (editor check) and own Administer Jira permission (settings).
     - read:jira-user
     # Read issues, versions and search results (delivery facts, linking, issue picker).
     - read:jira-work
-    # Write the derived `kept-commitments` issue property only.
+    # Write the derived `kept-commitments` issue property and post owner notification comments.
     - write:jira-work
+    # Jira Service Management: list service desks and request types in Settings (administrators).
+    - read:servicedesk-request
+    # Jira Service Management: raise the delivery-confirmation request for the mapped portal customer.
+    - write:servicedesk-request
 app:
   runtime:
     name: nodejs24.x
+  id: ari:cloud:ecosystem::app/0c5b0e98-8deb-4222-9cec-235675d45c02

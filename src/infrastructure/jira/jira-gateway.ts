@@ -23,7 +23,15 @@ export interface SearchRequest {
   readonly nextPageToken?: string;
 }
 
+export interface ProjectSearchRequest {
+  readonly query: string;
+  readonly startAt: number;
+  readonly maxResults: number;
+}
+
 export interface JiraGateway {
+  /** Projects the actor may browse (`GET /rest/api/3/project/search`, scope `read:jira-work`). */
+  searchProjects(actor: JiraActor, request: ProjectSearchRequest): Promise<JiraResponse>;
   getIssue(
     actor: JiraActor,
     issueIdOrKey: string,

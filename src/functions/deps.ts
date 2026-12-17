@@ -8,6 +8,7 @@ import { createJiraDeliveryFacts } from '../infrastructure/jira/jira-delivery-fa
 import { realSleep } from '../infrastructure/jira/jira-gateway';
 import {
   createJiraIssueDirectory,
+  createJiraProjectDirectory,
   createJiraPropertyWriter,
 } from '../infrastructure/jira/jira-issues';
 import { SqlCommitmentRepository } from '../infrastructure/forge-sql/commitment-repository';
@@ -21,9 +22,13 @@ import {
   SqlNotificationLedger,
   SqlSettingsRepository,
 } from '../infrastructure/forge-sql/ledger-repositories';
+import { SqlAutomationActivity } from '../infrastructure/forge-sql/automation-activity';
 import { createForgeSqlExecutor } from '../infrastructure/forge-sql/sql-executor';
 import type { SqlExecutor } from '../infrastructure/forge-sql/sql-executor';
-import { notConnectedAcceptanceGateway, notConnectedIssues } from '../infrastructure/not-connected';
+import { createForgeJsmGateway } from '../infrastructure/jsm/forge-jsm-gateway';
+import { createJsmAcceptanceGateway } from '../infrastructure/jsm/jsm-acceptance';
+import { createJsmDirectory } from '../infrastructure/jsm/jsm-directory';
+import { notConnectedIssues } from '../infrastructure/not-connected';
 import { DEFAULT_TIME_ZONE, TIME_ZONE_KEY } from '../application/settings-service';
 import type { Deps, LogFields, Logger } from '../application/ports';
 import { isValidTimeZone, parseInstant, toDateOnlyInZone } from '../domain/shared/dates';
@@ -45,7 +50,7 @@ export function createLogger(): Logger {
   return { info: emit('info'), warn: emit('warn'), error: emit('error') };
 }
 
-function nowInstant(): IsoInstant {
+export function nowInstant(): IsoInstant {
   const parsed = parseInstant(new Date().toISOString());
   if (!parsed.ok) throw new Error('System clock produced an invalid instant.');
   return parsed.value;
@@ -90,6 +95,7 @@ export async function createDeps(options: DepsOptions): Promise<Deps> {
         });
 
   const gateway = createForgeJiraGateway();
+  const jsmGateway = createForgeJsmGateway();
   // Scheduled and system runs have no invoking user, so they cannot resolve or search as one.
   const directory =
     options.invokerAccountId === null
@@ -112,6 +118,7 @@ export async function createDeps(options: DepsOptions): Promise<Deps> {
     audit: new SqlAuditRepository(executor),
     notifications: new SqlNotificationLedger(executor),
     acceptances: new SqlAcceptanceRepository(executor),
+    automation: new SqlAutomationActivity(executor),
     settings,
     facts: createJiraDeliveryFacts({
       gateway,
@@ -124,9 +131,35 @@ export async function createDeps(options: DepsOptions): Promise<Deps> {
     issueSearch: directory ?? {
       search: () => Promise.resolve({ ok: false, reason: 'FETCH_FAILED' }),
     },
+    projects:
+      options.invokerAccountId === null
+        ? { list: () => Promise.resolve({ ok: false, reason: 'FETCH_FAILED' }) }
+        : createJiraProjectDirectory({
+            gateway,
+            invokerAccountId: options.invokerAccountId,
+            sleep: realSleep,
+            logger,
+          }),
     notifier: createJiraOwnerNotifier({ gateway, sleep: realSleep, logger }),
     issueProperties: createJiraPropertyWriter({ gateway, sleep: realSleep }),
-    acceptanceGateway: notConnectedAcceptanceGateway,
+    jsm:
+      options.invokerAccountId === null
+        ? {
+            listServiceDesks: () => Promise.resolve({ ok: false, reason: 'FETCH_FAILED' }),
+            listRequestTypes: () => Promise.resolve({ ok: false, reason: 'FETCH_FAILED' }),
+          }
+        : createJsmDirectory({
+            gateway: jsmGateway,
+            invokerAccountId: options.invokerAccountId,
+            sleep: realSleep,
+            logger,
+          }),
+    acceptanceGateway: createJsmAcceptanceGateway({
+      jsm: jsmGateway,
+      settings,
+      sleep: realSleep,
+      logger,
+    }),
     queue: createForgeRecomputeQueue(),
     inbox: new SqlEventInbox(executor),
     propertySync: new SqlPropertySyncQueue(executor),

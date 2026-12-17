@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import type { ApiResponse } from '../application/api';
+import type { ClientResponse } from './api-core';
+import type { Failure } from './diagnostics';
 
 export interface RemoteError {
   readonly code: string;
   readonly message: string;
+  /** Present when the call itself failed; carries the support reference. */
+  readonly failure?: Failure;
 }
 
 export interface Remote<T> {
@@ -32,7 +35,7 @@ const STAMP: Intl.DateTimeFormatOptions = {
  * stays on screen until the new data arrives, and a failed refresh keeps the last good data so the
  * screen can label it instead of going blank. Answers that arrive out of order are dropped.
  */
-export function useRemote<T>(fetcher: () => Promise<ApiResponse<T>>, key: string): Remote<T> {
+export function useRemote<T>(fetcher: () => Promise<ClientResponse<T>>, key: string): Remote<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<RemoteError | null>(null);
   const [loading, setLoading] = useState(true);

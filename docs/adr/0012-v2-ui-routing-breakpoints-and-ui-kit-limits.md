@@ -1,5 +1,7 @@
 # ADR 0012 — V2 UI: subpage routing, breakpoints and UI Kit limits
 
+> Note (2026-12-16): the frontend target moved from UI Kit to Custom UI; see ADR 0014. UI Kit limits below describe the superseded target.
+
 Status: accepted (2026-12-14). Offline and local-preview evidence only; nothing here is verified on a live Jira site.
 
 ## Context
@@ -44,3 +46,9 @@ web components. Several design requirements cannot be met literally. Each deviat
   Contrast against the real ADS tokens, screen-reader output and WCAG conformance are **not** measured or claimed.
 - Component tests are pure-logic tests (view models). Rendering is covered by browser checks in the preview, not by automated render tests.
 - If the live `router.navigate` path semantics differ, only `openCommitmentTarget` and `routes.ts` change.
+
+## Correction (2026-12-16)
+
+Decision 4 above says UI Kit has no file picker. That was wrong: `@forge/react` 12.6.1 exports `FilePicker`
+(`onChange(files)` with `{ name, size, type, data }`). The import screen now offers it beside the paste box
+(see ADR 0013). The paste box stays as the fallback.
