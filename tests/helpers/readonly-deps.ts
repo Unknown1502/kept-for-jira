@@ -14,6 +14,8 @@ const READ_ONLY = new Set([
   'read',
   'resolve',
   'search',
+  'discover',
+  'getMany',
   'isEditor',
   'isJiraAdmin',
   'now',

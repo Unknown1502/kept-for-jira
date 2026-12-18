@@ -2,6 +2,7 @@ import { requestJira } from '@forge/bridge';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
+import type { ApprovalResult } from '../application/discovery';
 import type { EditorCommitmentView } from '../application/views';
 import { callApi } from './api';
 import { Banner, Btn, ErrorBanner, Field, FormSection, PageHeader, valueOf } from './ui';
@@ -15,6 +16,16 @@ interface Props {
   readonly currency: string;
   readonly onDone: (id: string) => void;
   readonly onCancel: () => void;
+  /**
+   * Approving a Jira issue Kept suggested (ADR 0019). One server call creates the commitment, links
+   * the issue as primary work and, if asked, activates it; a retry cannot create a second one.
+   */
+  readonly discovery?: {
+    readonly issueKey: string;
+    readonly initial: CommitmentFormState;
+    /** The Jira due date as words, for context only: it is never the contract date. */
+    readonly jiraDueDateText: string | null;
+  };
 }
 
 function toForm(c: EditorCommitmentView, currency: string): CommitmentFormState {
@@ -169,8 +180,15 @@ function OwnerPicker({
   );
 }
 
-export function CommitmentForm({ existing, currency, onDone, onCancel }: Props): ReactNode {
-  const initial = existing === null ? EMPTY_FORM : toForm(existing, currency);
+export function CommitmentForm({
+  existing,
+  currency,
+  onDone,
+  onCancel,
+  discovery,
+}: Props): ReactNode {
+  const initial =
+    existing !== null ? toForm(existing, currency) : (discovery?.initial ?? EMPTY_FORM);
   const [form, setForm] = useState<CommitmentFormState>(initial);
   const [reason, setReason] = useState('');
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -178,6 +196,8 @@ export function CommitmentForm({ existing, currency, onDone, onCancel }: Props):
   const [saving, setSaving] = useState(false);
   /** Set when the Draft was saved but activating it failed, so a retry cannot create a copy. */
   const [savedId, setSavedId] = useState<string | null>(null);
+  /** An approval that saved the commitment but could not finish a step (link or activate). */
+  const [notice, setNotice] = useState<string | null>(null);
 
   const set = (key: keyof CommitmentFormState) => (value: string) => {
     setForm((f) => ({ ...f, [key]: value }));
@@ -201,6 +221,26 @@ export function CommitmentForm({ existing, currency, onDone, onCancel }: Props):
     }
     setErrors({});
     setSaving(true);
+    if (discovery !== undefined && existing === null) {
+      const approved = await callApi<ApprovalResult>('approveDiscoveryCandidate', {
+        issueKey: discovery.issueKey,
+        commitment: built.body,
+        activate,
+      });
+      setSaving(false);
+      if (approved.ok) {
+        if (approved.data.notice === null) onDone(approved.data.commitmentId);
+        else {
+          setSavedId(approved.data.commitmentId);
+          setNotice(approved.data.notice);
+        }
+      } else if (approved.error.field !== null && approved.error.code === 'VALIDATION_FAILED') {
+        setErrors({ [approved.error.field]: approved.error.message });
+      } else {
+        setFailure(approved.error);
+      }
+      return;
+    }
     const result =
       existing === null
         ? await callApi<EditorCommitmentView>('createCommitment', { commitment: built.body })
@@ -250,10 +290,24 @@ export function CommitmentForm({ existing, currency, onDone, onCancel }: Props):
       }}
     >
       <PageHeader
-        title={existing === null ? 'New commitment' : 'Edit commitment'}
-        subtitle="What was promised, by when, and who answers for it. Kept forecasts the rest from Jira."
+        title={
+          existing !== null
+            ? 'Edit commitment'
+            : discovery !== undefined
+              ? `Approve ${discovery.issueKey} as a commitment`
+              : 'New commitment'
+        }
+        subtitle={
+          discovery !== undefined && existing === null
+            ? `Kept filled in only what ${discovery.issueKey} holds in the mapped Jira fields. Check every field: approving records one commitment and links ${discovery.issueKey} as its primary work.`
+            : 'What was promised, by when, and who answers for it. Kept forecasts the rest from Jira.'
+        }
       />
-      {savedId !== null ? (
+      {savedId !== null && notice !== null ? (
+        <Banner appearance="warning" title="Approved, with something left to do">
+          {notice}
+        </Banner>
+      ) : savedId !== null ? (
         <Banner appearance="warning" title="Saved as a Draft, not activated">
           The commitment was saved. Activating it failed; open the Draft to try again.
         </Banner>
@@ -279,7 +333,11 @@ export function CommitmentForm({ existing, currency, onDone, onCancel }: Props):
             label="Due date"
             required
             error={errors['dueDate']}
-            help="The contractual date, no time zone."
+            help={
+              discovery?.jiraDueDateText != null && existing === null
+                ? `The contractual date. The Jira due date (${discovery.jiraDueDateText}) is not used.`
+                : 'The contractual date, no time zone.'
+            }
           >
             <input {...text('dueDate')} type="date" />
           </Field>
@@ -362,15 +420,19 @@ export function CommitmentForm({ existing, currency, onDone, onCancel }: Props):
               onDone(savedId);
             }}
           >
-            Open the Draft
+            {notice !== null ? 'Open the commitment' : 'Open the Draft'}
           </Btn>
         ) : existing === null ? (
           <>
             <Btn kind="primary" disabled={saving} onClick={() => void submit(true)}>
-              {saving ? 'Saving...' : 'Save and activate'}
+              {saving
+                ? 'Saving...'
+                : discovery !== undefined
+                  ? 'Approve and activate'
+                  : 'Save and activate'}
             </Btn>
             <Btn disabled={saving} onClick={() => void submit()}>
-              Save as Draft
+              {discovery !== undefined ? 'Approve as Draft' : 'Save as Draft'}
             </Btn>
             <Btn onClick={onCancel}>Cancel</Btn>
           </>

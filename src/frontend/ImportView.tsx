@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 
 import type { ImportResult, ImportReview, RowResult } from '../application/csv-import';
 import { callApi } from './api';
+import { downloadText } from './download';
 import {
   canCommit,
   choicesFromReview,
@@ -10,6 +11,8 @@ import {
   commitLabel,
   decodePickedFile,
   IMPORT_COLUMNS,
+  IMPORT_TEMPLATE_FILENAME,
+  importTemplateCsv,
   mappingPayload,
   pasteProblem,
   resultSummary,
@@ -184,6 +187,16 @@ export function ImportView({ onClose }: { onClose: () => void }): ReactNode {
                 />
               </Field>
               <div className="row">
+                <Btn
+                  onClick={() => {
+                    downloadText(IMPORT_TEMPLATE_FILENAME, importTemplateCsv());
+                  }}
+                >
+                  Download template
+                </Btn>
+                <span className="muted sm">{`Headings only: ${importTemplateCsv().trim()}`}</span>
+              </div>
+              <div className="row">
                 <Btn kind="primary" disabled={busy} onClick={start}>
                   {busy ? 'Reading...' : 'Review rows'}
                 </Btn>
@@ -199,6 +212,15 @@ export function ImportView({ onClose }: { onClose: () => void }): ReactNode {
           <p role="status">
             <b>{reviewHeadline(review.counts)}</b>
           </p>
+          {review.headerIssues.length > 0 ? (
+            <Banner appearance="info" title="About the column headings">
+              <ul className="plain-list">
+                {review.headerIssues.map((h) => (
+                  <li key={h.message}>{h.message}</li>
+                ))}
+              </ul>
+            </Banner>
+          ) : null}
           {review.missingRequired.length > 0 ? (
             <Banner appearance="warning" title="Map the required columns">
               {`Choose a column for ${review.missingRequired.join(', ')} before importing.`}

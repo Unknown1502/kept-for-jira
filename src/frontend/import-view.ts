@@ -19,6 +19,13 @@ export const IMPORT_COLUMNS: readonly {
   { field: 'graceDays', label: 'Grace days', required: false },
 ];
 
+export const IMPORT_TEMPLATE_FILENAME = 'kept-commitments-template.csv';
+
+/** The heading row only: no sample customers, no invented data. */
+export function importTemplateCsv(): string {
+  return `${IMPORT_COLUMNS.map((c) => c.label).join(',')}\r\n`;
+}
+
 export const MAX_IMPORT_CHARS = 512 * 1024;
 export const NOT_IMPORTED = '';
 

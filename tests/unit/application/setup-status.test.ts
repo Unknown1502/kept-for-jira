@@ -5,6 +5,7 @@ import {
   JSM_SERVICE_DESK_KEY,
 } from '../../../src/application/acceptance-config';
 import { createCommitment } from '../../../src/application/ledger-service';
+import { EDITOR_GROUP_KEY } from '../../../src/application/settings-service';
 import { getSetupStatus } from '../../../src/application/setup-status';
 import type { SetupStatus } from '../../../src/application/setup-status';
 import type { IsoInstant } from '../../../src/domain/shared/dates';
@@ -89,6 +90,7 @@ describe('guided first-time setup (derived from stored evidence)', () => {
     const before = await status(world, ADMIN);
     expect(state(before, 'events')).toBe('IN_PROGRESS');
     expect(before.complete).toBe(false);
+    world.settings.set(EDITOR_GROUP_KEY, 'kept-editors');
     world.inbox.set('a', {
       fingerprint: 'a',
       eventType: 'avi:jira:updated:issue',
@@ -124,5 +126,46 @@ describe('guided first-time setup (derived from stored evidence)', () => {
     const { world } = await activeLinkedCommitment();
     const text = JSON.stringify(await status(world, ADMIN));
     expect(text).not.toMatch(/24[,.]?000|@|Acme|Scheduled PDF/);
+  });
+});
+
+describe('choosing who can record commitments', () => {
+  it('is the first step, not started while no group is set, and points an admin at Settings', async () => {
+    const world = makeWorld();
+    const s = await status(world, ADMIN);
+    expect(s.steps[0]?.key).toBe('editors');
+    expect(state(s, 'editors')).toBe('NOT_STARTED');
+    expect(s.steps[0]?.target).toBe('settings');
+    expect(s.steps[0]?.evidence).toContain('nobody');
+    expect(s.complete).toBe(false);
+  });
+
+  it('a non-admin is told who to ask and is not sent to a screen they cannot use', async () => {
+    const s = await status(makeWorld(), EDITOR);
+    expect(state(s, 'editors')).toBe('NOT_STARTED');
+    expect(s.steps[0]?.target).toBeNull();
+    expect(s.steps[0]?.evidence).toContain('Jira administrator');
+  });
+
+  it('is completed once a group is set, and says so without naming the group', async () => {
+    const world = makeWorld();
+    world.settings.set(EDITOR_GROUP_KEY, 'kept-editors');
+    const s = await status(world, ADMIN);
+    expect(state(s, 'editors')).toBe('COMPLETED');
+    expect(JSON.stringify(s)).not.toContain('kept-editors');
+  });
+
+  it('tells an admin who is not in the group why they still see Kept as a viewer', async () => {
+    const world = makeWorld();
+    world.settings.set(EDITOR_GROUP_KEY, 'kept-editors');
+    const s = await status(world, ADMIN);
+    expect(s.steps[0]?.note).toContain('viewer');
+  });
+
+  it('an editor needs no such note', async () => {
+    const world = makeWorld();
+    world.settings.set(EDITOR_GROUP_KEY, 'kept-editors');
+    const s = await status(world, EDITOR);
+    expect(s.steps[0]?.note).toBeNull();
   });
 });

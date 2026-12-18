@@ -215,6 +215,13 @@ export function buildTimeline(
       case 'IMPORT_COMMITTED':
         out.push({ ...base, rank: 0, title: 'Imported from CSV as a Draft' });
         break;
+      case 'DISCOVERY_APPROVED':
+        out.push({
+          ...base,
+          rank: 0,
+          title: `Approved from discovered Jira issue ${str(after['issueKey']) ?? ''}`.trim(),
+        });
+        break;
       case 'COMMITMENT_ACTIVATED':
         out.push({ ...base, rank: 1, title: 'Activated', before: 'Draft', after: 'Active' });
         break;

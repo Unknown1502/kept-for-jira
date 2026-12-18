@@ -21,9 +21,12 @@ import {
   WhyCard,
 } from './DetailParts';
 import { allowedActions, subtitle } from './detail-view-model';
+import { EvidenceQualityCard } from './EvidenceQualityCard';
+import { ForecastDriftCard } from './ForecastDriftCard';
 import { LinkedWork } from './LinkedWork';
 import { PromiseDeltaFull } from './PromiseDelta';
 import { Banner, Btn, ErrorBanner, Loading } from './ui';
+import { useShortcut } from './ShortcutHost';
 import { useRemote } from './use-remote';
 import { retainedNotice } from './view-model';
 
@@ -36,9 +39,18 @@ interface Props {
   readonly onEdit: (commitment: EditorCommitmentView) => void;
   /** Opens another commitment (the "same Jira work" card). */
   readonly onOpen: (id: string) => void;
+  /** Opens the printable Proof Pack of this commitment. */
+  readonly onProofPack: (id: string) => void;
 }
 
-export function DetailView({ id, isEditor, onBack, onEdit, onOpen }: Props): ReactNode {
+export function DetailView({
+  id,
+  isEditor,
+  onBack,
+  onEdit,
+  onOpen,
+  onProofPack,
+}: Props): ReactNode {
   const model = useRemote<CommitmentViewModel>(
     () => callApi<CommitmentViewModel>('getCommitmentView', { id }),
     id,
@@ -58,6 +70,11 @@ export function DetailView({ id, isEditor, onBack, onEdit, onOpen }: Props): Rea
     model.reload();
     editor.reload();
   };
+  useShortcut('refresh', () => {
+    if (model.loading) return false;
+    reloadAll();
+    return true;
+  });
 
   const closeDialog = (): void => {
     setDialog(null);
@@ -157,35 +174,46 @@ export function DetailView({ id, isEditor, onBack, onEdit, onOpen }: Props): Rea
               <OwnerName accountId={v.ownerAccountId} />
             </div>
           </div>
-          {actions.activate || actions.renegotiate || actions.waive ? (
-            <div className="row">
-              {actions.activate ? (
-                <Btn kind="primary" disabled={busy} onClick={activate}>
-                  Save and activate
-                </Btn>
-              ) : null}
-              {actions.renegotiate ? (
-                <Btn
-                  disabled={busy}
-                  onClick={() => {
-                    setDialog('renegotiate');
-                  }}
-                >
-                  Renegotiate date
-                </Btn>
-              ) : null}
-              {actions.waive ? (
-                <Btn
-                  disabled={busy}
-                  onClick={() => {
-                    setDialog('waive');
-                  }}
-                >
-                  Waive...
-                </Btn>
-              ) : null}
-            </div>
-          ) : null}
+          <div className="row">
+            {v.lifecycleState === 'DRAFT' ? null : (
+              <Btn
+                onClick={() => {
+                  onProofPack(id);
+                }}
+              >
+                Proof Pack
+              </Btn>
+            )}
+            {actions.activate || actions.renegotiate || actions.waive ? (
+              <>
+                {actions.activate ? (
+                  <Btn kind="primary" disabled={busy} onClick={activate}>
+                    Save and activate
+                  </Btn>
+                ) : null}
+                {actions.renegotiate ? (
+                  <Btn
+                    disabled={busy}
+                    onClick={() => {
+                      setDialog('renegotiate');
+                    }}
+                  >
+                    Renegotiate date
+                  </Btn>
+                ) : null}
+                {actions.waive ? (
+                  <Btn
+                    disabled={busy}
+                    onClick={() => {
+                      setDialog('waive');
+                    }}
+                  >
+                    Waive...
+                  </Btn>
+                ) : null}
+              </>
+            ) : null}
+          </div>
         </div>
       </div>
 
@@ -252,6 +280,10 @@ export function DetailView({ id, isEditor, onBack, onEdit, onOpen }: Props): Rea
               </div>
             ) : null}
           </EvidenceCard>
+
+          <EvidenceQualityCard id={id} />
+
+          <ForecastDriftCard id={id} />
 
           <TimelineCard entries={v.timeline} />
         </div>

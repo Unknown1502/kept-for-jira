@@ -1,6 +1,7 @@
 import Resolver from '@forge/resolver';
 
 import { API_FUNCTIONS, handleApiRequest } from '../application/api';
+import type { ModuleKind } from '../application/api';
 import { createDeps } from './deps';
 
 /**
@@ -13,15 +14,49 @@ for (const name of API_FUNCTIONS) {
   resolver.define(name, async ({ payload, context }) => {
     const accountId = typeof context['accountId'] === 'string' ? context['accountId'] : null;
     const deps = await createDeps({ invokerAccountId: accountId });
+    const module = moduleFrom(context);
+    if (module === null) {
+      // Only the module type is logged (a short identifier), so a platform change is diagnosable.
+      deps.logger.warn('resolver.unknown_module', { fn: name, type: extensionTypeOf(context) });
+    }
     return handleApiRequest(
       deps,
-      { accountId },
+      { accountId, module },
       name,
       payload,
       hostIssueFrom(context),
       portalRequestFrom(context),
     );
   });
+}
+
+/**
+ * Which Kept module invoked the resolver, from the platform-supplied `context.extension.type`
+ * (never the payload). Anything not recognised is `null` and the API refuses it.
+ */
+export function moduleFrom(context: unknown): ModuleKind | null {
+  const extension = (context as { extension?: unknown } | null)?.extension;
+  if (typeof extension !== 'object' || extension === null) return null;
+  switch ((extension as { type?: unknown }).type) {
+    case 'jira:globalPage':
+      return 'GLOBAL_PAGE';
+    case 'jira:issueContext':
+      return 'ISSUE_PANEL';
+    case 'jiraServiceManagement:portalRequestDetail':
+      return 'PORTAL';
+    default:
+      return null;
+  }
+}
+
+/** The raw extension type, only if it looks like a module identifier; for diagnostics. */
+export function extensionTypeOf(context: unknown): string {
+  const extension = (context as { extension?: unknown } | null)?.extension;
+  const type =
+    typeof extension === 'object' && extension !== null
+      ? (extension as { type?: unknown }).type
+      : undefined;
+  return typeof type === 'string' && /^[A-Za-z:]{1,64}$/.test(type) ? type : 'none';
 }
 
 /**

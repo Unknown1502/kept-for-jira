@@ -46,7 +46,13 @@ async function world12(): Promise<FakeWorld> {
 }
 
 const call = (w: FakeWorld, who: string, name: string, payload: unknown, host: unknown) =>
-  handleApiRequest(w.deps, { accountId: who }, name, payload, host);
+  handleApiRequest(
+    w.deps,
+    { accountId: who, module: host === null ? 'GLOBAL_PAGE' : 'ISSUE_PANEL' },
+    name,
+    payload,
+    host,
+  );
 
 const HOST = { issueId: '10001', issueKey: 'PLAT-12' };
 
@@ -83,14 +89,27 @@ describe('the host issue comes from the platform, never the payload', () => {
   it('no signed-in identity: no access, even with a valid host', async () => {
     const w = await world12();
     for (const who of [undefined, '', 'x'.repeat(200)]) {
-      const r = await handleApiRequest(w.deps, { accountId: who }, 'getIssueContext', {}, HOST);
+      const r = await handleApiRequest(
+        w.deps,
+        { accountId: who, module: 'ISSUE_PANEL' },
+        'getIssueContext',
+        {},
+        HOST,
+      );
       expect(r).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
     }
   });
 
   it('other API functions ignore the host entirely', async () => {
     const w = await world12();
-    const r = await call(w, EDITOR.accountId, 'whoAmI', {}, HOST);
+    // The Kept page never receives a host issue; one forged into the call is ignored.
+    const r = await handleApiRequest(
+      w.deps,
+      { accountId: EDITOR.accountId, module: 'GLOBAL_PAGE' },
+      'whoAmI',
+      {},
+      HOST,
+    );
     expect(r.ok).toBe(true);
   });
 });
@@ -278,9 +297,10 @@ describe('simulateCommitmentSlip (the Proof Inspector what-if on the global page
 
   it('ignores a forged host and a forged issue in the payload: the issue is the commitment’s own link', async () => {
     const { w, id } = await withCommitment();
-    const r = await call(
-      w,
-      EDITOR.accountId,
+    // On the Kept page (where this function runs) with a host issue forged into the call.
+    const r = await handleApiRequest(
+      w.deps,
+      { accountId: EDITOR.accountId, module: 'GLOBAL_PAGE' },
       'simulateCommitmentSlip',
       { id, delayDays: 7, issueKey: 'PLAT-20', issueId: '10020' },
       { issueId: '10020', issueKey: 'PLAT-20' },

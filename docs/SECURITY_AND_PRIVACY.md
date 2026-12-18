@@ -128,3 +128,20 @@ runtime dependencies are exactly the Forge packages the platform requires (`@for
   - The banner "DEMO CLOCK — SYNTHETIC DATA ONLY" is shown to every user while the clock is on.
 - **Not verified live:** the "Administer Jira" answer on a real site, and Forge SQL `DELETE` affected-row
   counts on TiDB.
+
+## Module isolation and discovery (2026-12-18)
+
+- **Each API function answers one Forge module** ([ADR 0020](adr/0020-module-aware-authorization.md)). The module is
+  read from the Forge invocation context (`context.extension.type`), never from the payload. Portal functions answer
+  only the JSM portal view, the two issue-panel functions only the issue panel, and everything else (including any
+  future function) only the global page. A wrong or unknown module is refused before the handler runs and logged as
+  `api.module_denied {fn, module}`. A portal customer who is also in the editor group still cannot reach the ledger,
+  ARR or settings from the portal.
+- **Discovery runs as the user** ([ADR 0019](adr/0019-auto-discovery.md)). The rules' JQL is sent to Jira as the
+  editor who opens the inbox, so it lists only issues that editor can see. Rules are administrator-only and validated:
+  labels, project keys and issue types are allow-listed and quoted; field ids must be `customfield_N` (the Jira due
+  date can never be the contract date); extra JQL is at most 500 characters with balanced parentheses and no
+  `ORDER BY`. Discovery logs only reason codes, never JQL, labels, customers or summaries. Rejection reasons are kept
+  in the audit history, not in logs.
+- **No invented commitment data.** An approval creates the commitment from what the editor confirms in the form;
+  Kept pre-fills only mapped Jira fields and never ARR.

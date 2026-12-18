@@ -62,6 +62,13 @@ export class FakeGateway implements JiraGateway {
     return this.answer(this.versions.get(id), id);
   }
 
+  readonly projectVersions = new Map<string, Responder<string>>();
+
+  listProjectVersions(actor: JiraActor, projectKey: string): Promise<JiraResponse> {
+    this.calls.push({ op: 'listProjectVersions', actor, arg: projectKey });
+    return this.answer(this.projectVersions.get(projectKey), projectKey);
+  }
+
   async putIssueProperty(id: string, key: string, value: unknown): Promise<JiraResponse> {
     this.calls.push({ op: 'putProperty', actor: 'app-only', arg: `${id}/${key}`, detail: value });
     if (this.propertyResponse !== null) return this.answer(this.propertyResponse, id);

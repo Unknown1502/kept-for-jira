@@ -48,6 +48,19 @@ Risk: `ON_TRACK`, `WATCH`, `AT_RISK`, `BREACHED`, `UNPLANNED`, `UNKNOWN` (never 
 Prevalence of the problem and willingness to pay were **not verified** by the research; they are
 hypotheses to test with design partners.
 
+## Surfaces added on 2026-12-18 (built, deployed to development, not yet verified live)
+
+- **Discovery** ([ADR 0019](adr/0019-auto-discovery.md)): a Jira administrator sets rules (a label, a contract-date or
+  customer custom field, extra JQL; projects and issue types only narrow). Editors see matching Jira issues, read as
+  themselves, and approve one into exactly one commitment linked as primary work, or reject (with a reason), dismiss
+  or reopen it. Kept pre-fills only mapped fields; the Jira due date is never the contract date; nothing is recorded
+  without an editor.
+- **Promise Protection**, **Proof Pack** and **Dependencies** ([ADR 0016](adr/0016-promise-protection-center.md),
+  [0017](adr/0017-proof-pack.md), [0018](adr/0018-dependency-table.md)).
+- **Module-aware API** ([ADR 0020](adr/0020-module-aware-authorization.md)): the portal and the issue panel can call
+  only their own functions.
+- **Keyboard shortcuts**: `g` then `l` / `r` / `p` / `d` (ledger, risk, Protection, Dependencies), `?` for the list.
+
 ## Build status
 
 See [IMPLEMENTATION_CHECKLIST.md](IMPLEMENTATION_CHECKLIST.md).

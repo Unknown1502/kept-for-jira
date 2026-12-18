@@ -4,7 +4,7 @@
  * and the adapters above it are testable without `@forge/api`.
  *
  * Endpoints and scopes were read from Atlassian's published OpenAPI document (2026-12-12):
- * GET issue / POST search/jql / GET version need `read:jira-work`; PUT/DELETE issue property need
+ * GET issue / POST search/jql / GET version / GET project versions need `read:jira-work`; PUT/DELETE issue property need
  * `write:jira-work`. Behaviour on a live site is NOT verified.
  */
 export type JiraActor = 'app' | 'user';
@@ -39,6 +39,8 @@ export interface JiraGateway {
   ): Promise<JiraResponse>;
   searchIssues(actor: JiraActor, request: SearchRequest): Promise<JiraResponse>;
   getVersion(actor: JiraActor, versionId: string): Promise<JiraResponse>;
+  /** Versions of one project (`GET /rest/api/3/project/{key}/versions`, scope `read:jira-work`). */
+  listProjectVersions(actor: JiraActor, projectKey: string): Promise<JiraResponse>;
   /** Always the app identity: the derived index is maintained by Kept, not by a user. */
   putIssueProperty(
     issueIdOrKey: string,

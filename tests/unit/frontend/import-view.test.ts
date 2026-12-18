@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { IMPORT_FIELDS, MAX_CSV_CHARS } from '../../../src/application/csv-import';
+import {
+  autoMap,
+  IMPORT_FIELDS,
+  inspectHeaders,
+  MAX_CSV_CHARS,
+  parseCsv,
+} from '../../../src/application/csv-import';
 import type { ImportReview } from '../../../src/application/csv-import';
 import type { PickedFile } from '../../../src/frontend/import-view';
 import {
@@ -11,6 +17,8 @@ import {
   IMPORT_COLUMNS,
   mappingPayload,
   decodePickedFile,
+  IMPORT_TEMPLATE_FILENAME,
+  importTemplateCsv,
   MAX_IMPORT_CHARS,
   NOT_IMPORTED,
   pasteProblem,
@@ -21,6 +29,7 @@ import {
 
 const review = (over: Partial<ImportReview> = {}): ImportReview => ({
   headers: ['Customer', 'Promise', 'Date'],
+  headerIssues: [],
   mapping: { customerName: 0, title: 1, dueDate: 2 },
   missingRequired: [],
   rows: [],
@@ -155,5 +164,21 @@ describe('decodePickedFile (the FilePicker path)', () => {
   it('refuses an empty file and a binary one', () => {
     expect(decodePickedFile(file({ data: b64('  \n') })).ok).toBe(false);
     expect(decodePickedFile(file({ data: b64('a,b\u0000c') })).ok).toBe(false);
+  });
+});
+
+describe('import template', () => {
+  it('is a header row only, and the server maps every column of it automatically', () => {
+    const table = parseCsv(importTemplateCsv());
+    expect(table).toHaveLength(1);
+    const header = table[0] ?? [];
+    expect(header).toEqual(IMPORT_FIELDS.map((f) => f.label));
+    expect(Object.keys(autoMap(header)).sort()).toEqual(IMPORT_FIELDS.map((f) => f.field).sort());
+    expect(inspectHeaders(header)).toEqual([]);
+  });
+
+  it('has a stable file name and no data rows', () => {
+    expect(IMPORT_TEMPLATE_FILENAME).toBe('kept-commitments-template.csv');
+    expect(importTemplateCsv().trim().split(/\r?\n/)).toHaveLength(1);
   });
 });

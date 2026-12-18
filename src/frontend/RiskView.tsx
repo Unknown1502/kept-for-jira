@@ -4,6 +4,7 @@ import type { RiskGroup, RiskItem, RiskQueueView } from '../application/presenta
 import type { RiskDisplay } from '../application/presentation/status';
 import { callApi } from './api';
 import { DimensionChips } from './DimensionChips';
+import { useShortcut } from './ShortcutHost';
 import { dimensionChips } from './horizon-view';
 import { MiniTrack, tokenColor } from './Timeline';
 import {
@@ -123,6 +124,11 @@ function Group({
 export function RiskView({ onOpen }: { onOpen: (id: string) => void }): ReactNode {
   const remote = useRemote<RiskQueueView>(() => callApi<RiskQueueView>('getRiskQueue'), 'risk');
   const view = remote.data;
+  useShortcut('refresh', () => {
+    if (remote.loading) return false;
+    remote.reload();
+    return true;
+  });
   if (view === null) {
     return (
       <div className="stack">

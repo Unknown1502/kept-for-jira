@@ -320,3 +320,103 @@ describe('project-scoped issue search and the fields it reads', () => {
     expect(g.calls).toHaveLength(0);
   });
 });
+
+describe('discovery search (ADR 0019): runs the rules as the invoking user', () => {
+  const page = (extra: Record<string, unknown> = {}) =>
+    ok({
+      issues: [
+        {
+          id: '10050',
+          key: 'PLAT-50',
+          fields: {
+            summary: 'SSO for the Northwind rollout',
+            issuetype: { name: 'Epic' },
+            status: { name: 'In Progress' },
+            project: { key: 'PLAT' },
+            labels: ['customer-commitment', 7, 'sso'],
+            updated: '2026-12-11T09:00:00.000+0000',
+            customfield_10050: '2027-02-28',
+          },
+        },
+        { id: 'x' },
+      ],
+      isLast: true,
+      ...extra,
+    });
+
+  it('asks only for summary fields, labels, updated and valid custom fields, as the user', async () => {
+    const g = new FakeGateway();
+    g.searches.push(() => page());
+    const r = await directory(g).discover(
+      'acct-1',
+      'labels = "customer-commitment"',
+      ['customfield_10050', 'duedate', 'summary', 'customfield_10051'],
+      500,
+    );
+    expect(r).toEqual({
+      ok: true,
+      more: false,
+      issues: [
+        expect.objectContaining({
+          issueId: '10050',
+          issueKey: 'PLAT-50',
+          labels: ['customer-commitment', 'sso'],
+          updatedAt: '2026-12-11T09:00:00.000+0000',
+          extra: { customfield_10050: '2027-02-28', customfield_10051: null },
+        }),
+      ],
+    });
+    const call = g.calls[0];
+    expect(call).toMatchObject({
+      op: 'search',
+      actor: 'user',
+      arg: 'labels = "customer-commitment"',
+    });
+    const request = call?.detail as { fields: string[]; maxResults: number };
+    expect(request.maxResults).toBe(50);
+    expect(request.fields).toEqual(
+      expect.arrayContaining(['labels', 'updated', 'customfield_10050', 'customfield_10051']),
+    );
+    // Non-custom ids the caller passed (duedate, summary) are not added again.
+    expect(new Set(request.fields).size).toBe(request.fields.length);
+  });
+
+  it('reports more matches from isLast or a next page token', async () => {
+    const g = new FakeGateway();
+    g.searches.push(() => page({ isLast: false }));
+    g.searches.push(() => page({ isLast: undefined, nextPageToken: 'abc' }));
+    expect(await directory(g).discover('acct-1', 'x = 1', [], 10)).toMatchObject({ more: true });
+    expect(await directory(g).discover('acct-1', 'x = 1', [], 10)).toMatchObject({ more: true });
+  });
+
+  it.each([
+    [400, 'INVALID_QUERY'],
+    [401, 'PERMISSION_DENIED'],
+    [403, 'PERMISSION_DENIED'],
+    [404, 'FETCH_FAILED'],
+    [429, 'RATE_LIMITED'],
+    [500, 'FETCH_FAILED'],
+  ])('HTTP %i is %s', async (code, reason) => {
+    const g = new FakeGateway();
+    for (let i = 0; i < 6; i += 1) g.searches.push(() => status(code));
+    expect(await directory(g).discover('acct-1', 'x = 1', [], 10)).toEqual({ ok: false, reason });
+  });
+
+  it('fails closed for another account, a malformed body and an exception', async () => {
+    const g = new FakeGateway();
+    expect(await directory(g).discover('acct-OTHER', 'x = 1', [], 10)).toEqual({
+      ok: false,
+      reason: 'FETCH_FAILED',
+    });
+    expect(g.calls).toHaveLength(0);
+    g.searches.push(() => ok({}));
+    expect(await directory(g).discover('acct-1', 'x = 1', [], 10)).toMatchObject({ ok: false });
+    g.searches.push(() => {
+      throw new Error('boom');
+    });
+    expect(await directory(g).discover('acct-1', 'x = 1', [], 10)).toEqual({
+      ok: false,
+      reason: 'FETCH_FAILED',
+    });
+  });
+});

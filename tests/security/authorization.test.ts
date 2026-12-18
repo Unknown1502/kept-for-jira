@@ -82,7 +82,7 @@ async function call(
   name: string,
   payload: unknown = {},
 ): Promise<ApiResponse> {
-  return handleApiRequest(deps, { accountId: as }, name, payload);
+  return handleApiRequest(deps, { accountId: as, module: 'GLOBAL_PAGE' }, name, payload);
 }
 
 async function seed(s: ReturnType<typeof setup>): Promise<{ id: string; version: number }> {

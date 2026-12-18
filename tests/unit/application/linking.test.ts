@@ -113,7 +113,7 @@ describe('linking keeps the derived kept-commitments property in step', () => {
 
 describe('link API surface', () => {
   const run = (world: FakeWorld, who: string, name: string, payload: unknown) =>
-    handleApiRequest(world.deps, { accountId: who }, name, payload);
+    handleApiRequest(world.deps, { accountId: who, module: 'GLOBAL_PAGE' }, name, payload);
 
   it('links, lists and unlinks through the same editor rules as the use cases', async () => {
     const world = worldWithEpic();

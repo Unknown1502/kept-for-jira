@@ -72,6 +72,11 @@ export function createForgeJiraGateway(): JiraGateway {
     async getVersion(actor, versionId) {
       return toResponse(await client(actor).requestJira(route`/rest/api/3/version/${versionId}`));
     },
+    async listProjectVersions(actor, projectKey) {
+      return toResponse(
+        await client(actor).requestJira(route`/rest/api/3/project/${projectKey}/versions`),
+      );
+    },
     async putIssueProperty(issueIdOrKey, propertyKey, value) {
       return toResponse(
         await asApp().requestJira(

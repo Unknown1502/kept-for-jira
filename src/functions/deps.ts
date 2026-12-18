@@ -5,6 +5,8 @@ import { createJiraEventResolver } from '../infrastructure/jira/jira-event-resol
 import { createJiraOwnerNotifier } from '../infrastructure/jira/jira-notifier';
 import { createForgeRecomputeQueue } from '../infrastructure/forge-queue';
 import { createJiraDeliveryFacts } from '../infrastructure/jira/jira-delivery-facts';
+import { createJiraIssueEvidence } from '../infrastructure/jira/jira-evidence';
+import { createJiraReleaseDirectory } from '../infrastructure/jira/jira-releases';
 import { realSleep } from '../infrastructure/jira/jira-gateway';
 import {
   createJiraIssueDirectory,
@@ -127,8 +129,19 @@ export async function createDeps(options: DepsOptions): Promise<Deps> {
       logger,
       sleep: realSleep,
     }),
+    evidence: createJiraIssueEvidence({ gateway, timeZone, logger, sleep: realSleep }),
+    releases:
+      options.invokerAccountId === null
+        ? { list: () => Promise.resolve({ ok: false, reason: 'FETCH_FAILED' }) }
+        : createJiraReleaseDirectory({
+            gateway,
+            invokerAccountId: options.invokerAccountId,
+            sleep: realSleep,
+            logger,
+          }),
     issues: directory ?? notConnectedIssues,
     issueSearch: directory ?? {
+      discover: () => Promise.resolve({ ok: false, reason: 'FETCH_FAILED' }),
       search: () => Promise.resolve({ ok: false, reason: 'FETCH_FAILED' }),
     },
     projects:

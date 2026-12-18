@@ -5,11 +5,27 @@ import type { EditorCommitmentView } from '../application/views';
 import { AutomationView } from './AutomationView';
 import { CommitmentForm } from './CommitmentForm';
 import { DetailView } from './DetailView';
-import { AutomationIcon, ImportIcon, LedgerIcon, RiskIcon, SettingsIcon } from './icons';
+import { DiscoveryView } from './DiscoveryView';
+import {
+  AutomationIcon,
+  DiscoveryIcon,
+  ImportIcon,
+  LedgerIcon,
+  DependencyIcon,
+  ProtectionIcon,
+  ReleaseIcon,
+  RiskIcon,
+  SettingsIcon,
+} from './icons';
 import { ImportView } from './ImportView';
+import { ProofPackView } from './ProofPackView';
+import { DependencyView } from './DependencyView';
+import { ProtectionView } from './ProtectionView';
+import { ReleaseImpactView } from './ReleaseImpactView';
 import { LedgerView } from './LedgerView';
 import { RiskView } from './RiskView';
 import { SettingsView } from './SettingsView';
+import { ShortcutHost, useOpenShortcutHelp, useShortcut } from './ShortcutHost';
 import { useRoute } from './use-route';
 import type { Route } from './routes';
 import type { Me } from './startup';
@@ -20,6 +36,11 @@ type Overlay =
   | { readonly name: 'create' }
   | { readonly name: 'edit'; readonly commitment: EditorCommitmentView }
   | { readonly name: 'import' }
+  | { readonly name: 'discovery' }
+  | { readonly name: 'protection' }
+  | { readonly name: 'dependencies' }
+  | { readonly name: 'proof'; readonly id: string }
+  | { readonly name: 'release'; readonly projectKey?: string }
   | { readonly name: 'settings' }
   | { readonly name: 'automation' };
 
@@ -28,7 +49,16 @@ type Overlay =
  * used solely to decide which buttons to *show*, never to authorise anything.
  */
 export function App({ me }: { me: Me }): ReactNode {
+  return (
+    <ShortcutHost>
+      <Shell me={me} />
+    </ShortcutHost>
+  );
+}
+
+function Shell({ me }: { me: Me }): ReactNode {
   const [overlay, setOverlay] = useState<Overlay>(null);
+  const openHelp = useOpenShortcutHelp();
   const { route, navigate } = useRoute();
 
   const go = (next: Route): void => {
@@ -39,6 +69,29 @@ export function App({ me }: { me: Me }): ReactNode {
     go({ name: 'detail', id });
   };
   const inLedger = overlay === null && (route.name === 'ledger' || route.name === 'detail');
+
+  useShortcut('go-ledger', () => {
+    go({ name: 'ledger' });
+    return true;
+  });
+  useShortcut('go-risk', () => {
+    go({ name: 'risk' });
+    return true;
+  });
+  useShortcut('go-protection', () => {
+    setOverlay({ name: 'protection' });
+    return true;
+  });
+  useShortcut('go-dependencies', () => {
+    setOverlay({ name: 'dependencies' });
+    return true;
+  });
+  // The server still decides who may create; this only decides whether the key does anything.
+  useShortcut('new-commitment', () => {
+    if (!me.isEditor) return false;
+    setOverlay({ name: 'create' });
+    return true;
+  });
   const items: {
     key: string;
     label: string;
@@ -46,6 +99,15 @@ export function App({ me }: { me: Me }): ReactNode {
     current: boolean;
     onClick: () => void;
   }[] = [
+    {
+      key: 'protection',
+      label: 'Promise Protection',
+      icon: <ProtectionIcon />,
+      current: overlay?.name === 'protection',
+      onClick: () => {
+        setOverlay({ name: 'protection' });
+      },
+    },
     {
       key: 'ledger',
       label: 'Commitments',
@@ -64,8 +126,35 @@ export function App({ me }: { me: Me }): ReactNode {
         go({ name: 'risk' });
       },
     },
+    {
+      key: 'dependencies',
+      label: 'Dependencies',
+      icon: <DependencyIcon />,
+      current: overlay?.name === 'dependencies',
+      onClick: () => {
+        setOverlay({ name: 'dependencies' });
+      },
+    },
+    {
+      key: 'release',
+      label: 'Release impact',
+      icon: <ReleaseIcon />,
+      current: overlay?.name === 'release',
+      onClick: () => {
+        setOverlay({ name: 'release' });
+      },
+    },
     ...(me.isEditor
       ? [
+          {
+            key: 'discovery',
+            label: 'Discovery',
+            icon: <DiscoveryIcon />,
+            current: overlay?.name === 'discovery',
+            onClick: () => {
+              setOverlay({ name: 'discovery' });
+            },
+          },
           {
             key: 'import',
             label: 'Import',
@@ -134,6 +223,9 @@ export function App({ me }: { me: Me }): ReactNode {
                 {i.label}
               </button>
             ))}
+            <button type="button" className="tab" onClick={openHelp}>
+              Keyboard shortcuts
+            </button>
           </nav>
 
           <main>
@@ -165,6 +257,9 @@ export function App({ me }: { me: Me }): ReactNode {
                   setOverlay({ name: 'edit', commitment });
                 }}
                 onOpen={openDetail}
+                onProofPack={(commitmentId) => {
+                  setOverlay({ name: 'proof', id: commitmentId });
+                }}
               />
             ) : null}
             {overlay?.name === 'create' ? (
@@ -191,6 +286,51 @@ export function App({ me }: { me: Me }): ReactNode {
               <ImportView
                 onClose={() => {
                   setOverlay(null);
+                }}
+              />
+            ) : null}
+            {overlay?.name === 'proof' ? (
+              <ProofPackView
+                id={overlay.id}
+                onBack={() => {
+                  openDetail(overlay.id);
+                }}
+              />
+            ) : null}
+            {overlay?.name === 'protection' ? (
+              <ProtectionView
+                onOpen={openDetail}
+                onRelease={(projectKey) => {
+                  setOverlay({ name: 'release', projectKey });
+                }}
+                onSetup={(target) => {
+                  setOverlay(target === 'settings' ? { name: 'settings' } : { name: 'automation' });
+                }}
+              />
+            ) : null}
+            {overlay?.name === 'dependencies' ? (
+              <DependencyView
+                onOpen={openDetail}
+                onRelease={(projectKey) => {
+                  setOverlay({ name: 'release', projectKey });
+                }}
+              />
+            ) : null}
+            {overlay?.name === 'release' ? (
+              <ReleaseImpactView
+                key={overlay.projectKey ?? ''}
+                onOpen={openDetail}
+                {...(overlay.projectKey === undefined
+                  ? {}
+                  : { initialProjectKey: overlay.projectKey })}
+              />
+            ) : null}
+            {overlay?.name === 'discovery' ? (
+              <DiscoveryView
+                currency={me.currency}
+                onOpen={openDetail}
+                onSettings={() => {
+                  setOverlay({ name: 'settings' });
                 }}
               />
             ) : null}

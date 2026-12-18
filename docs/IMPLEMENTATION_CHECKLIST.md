@@ -210,3 +210,81 @@ verified** (not done). Design deviations: [ADR 0012](adr/0012-v2-ui-routing-brea
 | Accessibility: keyboard, focus return on Escape, live region, invalid-field message          | PASS (local preview)                      | contrast, screen readers, WCAG **not measured**                          |
 | Forge bundle validation, `forge lint`, live Jira rendering, `router.navigate` path semantics | **BLOCKED**                               | `forge login`, a Jira + JSM development site                             |
 | Cross-vendor audit of the diff                                                               | **NOT RUN**                               | needs the user's authorization to send source to an external auditor     |
+
+## Final sprint — Protection Center, Proof Pack, Dependencies (2026-12-18)
+
+`npm run verify` exit 0: 97 files / 1676 tests. `npm run test:coverage` exit 0. `npm run build:ui` exit 0. No manifest,
+package, SQL or migration change. Four separate statuses per feature: **source** / **local tests** / **Forge deployed** /
+**live Jira verified**. Decisions: [0016](adr/0016-promise-protection-center.md), [0017](adr/0017-proof-pack.md),
+[0018](adr/0018-dependency-table.md).
+
+| Feature                   | Source | Local tests | Forge deployed   | Live Jira verified | Prerequisite                    |
+| ------------------------- | ------ | ----------- | ---------------- | ------------------ | ------------------------------- |
+| Promise Protection Center | yes    | PASS        | PASS (see below) | NOT TESTED         | live QA on the development site |
+| Proof Pack + print        | yes    | PASS        | PASS (see below) | NOT TESTED         | `window.print()` in Jira iframe |
+| Dependencies              | yes    | PASS        | PASS (see below) | NOT TESTED         | live QA on the development site |
+| `forge lint`              | n/a    | n/a         | n/a              | PASS (see below)   | —                               |
+
+Superseded on 2026-12-18 by the master execution tracker below: the user deployed these to development at 07:49:35Z
+and `forge lint` now runs (exit 0, "No issues found").
+
+## Master execution — tracker (2026-12-18)
+
+This table is the current status and supersedes the deployment and `forge lint` statuses in the dated sections above.
+Values: PASS · FAIL · BLOCKED · NOT IMPLEMENTED · NOT TESTED.
+
+- **Unit tests**: domain and application tests with in-memory fakes.
+- **Integration tests**: through `handleApiRequest`, or a Forge SQL adapter on the SQLite harness, or a Jira adapter
+  against a recorded-response gateway. Never a live Jira.
+- **Development deployed**: in the bundle deployed to the Forge development environment on 2026-12-18T14:50:12Z
+  (`forge deploy list`: Success, major version 2; `forge install list -e development`: Up-to-date). Staging and
+  production: not deployed.
+- **Live verified**: observed working on the development Jira site. Nothing is marked PASS here without that evidence.
+- **Status**: PASS only when every column is PASS. BLOCKED when only live verification is outstanding; the
+  prerequisite is an editor and an administrator opening the app on the development site (no authenticated browser
+  was available to this session).
+
+Checks run for this deployment (PowerShell, Node 26.15.0): `npm run verify` exit 0 (103 files, 1826 tests);
+`npm run test:coverage` exit 0 (all files: statements 94.06 %, branches 88.43 %, functions 94.59 %, lines 95.54 %;
+domain thresholds unchanged); `npm run build:ui` exit 0; `npm exec -- forge lint` exit 0, "No issues found";
+`git diff --check` exit 0 (tracked files only); `npm run check:runtime` exit 0. No manifest, scope, package, SQL or
+migration change.
+
+| Feature                                           | Source          | Unit tests | Integration tests | Development deployed | Live verified | Status          |
+| ------------------------------------------------- | --------------- | ---------- | ----------------- | -------------------- | ------------- | --------------- |
+| Module-aware authorization (ADR 0020)             | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Editor group readiness in Settings                | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Discovery rules in Settings (ADR 0019)            | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Discovery inbox, approve, reject, dismiss, reopen | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Commitment ledger (create, edit, activate, waive) | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Forecast, risk queue, re-evaluate                 | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Jira linking and issue picker                     | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Issue panel and slip simulation                   | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| JSM portal acceptance                             | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Event pipeline, recompute, daily sweep            | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Audit trail                                       | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Promise Protection Center (ADR 0016)              | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Proof Pack and print (ADR 0017)                   | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Dependencies (ADR 0018)                           | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Release impact                                    | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Automation Center                                 | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| CSV import and template download                  | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| CSV export of the ledger                          | PASS            | PASS       | PASS              | PASS                 | NOT TESTED    | BLOCKED         |
+| Keyboard shortcuts and help (incl. g p, g d)      | PASS            | PASS       | NOT TESTED        | PASS                 | NOT TESTED    | BLOCKED         |
+| Accessibility (keyboard, focus, labels)           | PASS            | NOT TESTED | NOT TESTED        | PASS                 | NOT TESTED    | BLOCKED         |
+| Ctrl+K command palette                            | NOT IMPLEMENTED | —          | —                 | —                    | —             | NOT IMPLEMENTED |
+| Event-driven discovery (issue-created trigger)    | NOT IMPLEMENTED | —          | —                 | —                    | —             | NOT IMPLEMENTED |
+
+Notes:
+
+- Keyboard shortcuts: the resolver, the handler registry and a source-level check that every action has a handler are
+  unit-tested; there is no DOM test environment, so key events in the Jira iframe are NOT TESTED.
+- CSV download: the browser download helper is tested with stand-ins for `Blob`, object URLs and the anchor; whether
+  the Jira frame allows the download is NOT TESTED.
+- Accessibility: tables have captions and column scopes, dialogs use the native `<dialog>`, statuses carry words as
+  well as colour. No automated accessibility tool or screen reader was run; no WCAG conformance is claimed.
+- The production code was reviewed in session against OWASP Top 10 and CWE Top 25 (one LOW finding fixed: extra
+  discovery JQL with unbalanced parentheses could escape the project filter). semgrep and a cross-vendor audit were
+  not run.
+- Earlier `forge logs` (before this deployment) showed `authz.editor_group_unset` on the development site: the
+  editor group is not configured there yet, so no one can edit until an administrator sets it.

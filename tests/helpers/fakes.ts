@@ -7,8 +7,10 @@
 import type { AuditEvent } from '../../src/domain/audit/audit-event';
 import type { Commitment } from '../../src/domain/commitments/commitment.entity';
 import type { DeliveryFacts, EvaluationStatus } from '../../src/domain/forecast/forecast.types';
+import type { IssueEvidence } from '../../src/domain/forecast/evidence-quality';
 import type { DateOnly, IsoInstant } from '../../src/domain/shared/dates';
 import type {
+  ReleaseVersion,
   Acceptance,
   AcceptanceState,
   CasResult,
@@ -18,6 +20,7 @@ import type {
   EventActivity,
   CommitmentLink,
   Deps,
+  DiscoveredIssue,
   InboxRecord,
   KeptIssueProperty,
   NotificationKey,
@@ -89,9 +92,22 @@ export interface FakeWorld {
   queued: { id: string; reason: string }[];
   gatewayCalls: { commitmentId: string; deliveryCycle: number }[];
   logs: { level: string; event: string; fields: Record<string, unknown> }[];
+  discoveryCalls: { who: string; jql: string; extraFields: string[]; limit: number }[];
   /** Mutable knobs the tests flip to simulate platform behaviour. */
   behaviour: {
     facts: DeliveryFacts | (() => DeliveryFacts | Promise<DeliveryFacts>);
+    /** What the evidence reader returns. `null` = every linked issue answers FAILED; 'THROW' = it throws. */
+    evidence: readonly IssueEvidence[] | 'THROW' | null;
+    /** Versions per project key, or the failure Jira answers with. Unlisted project = NOT_FOUND. */
+    releases: Map<
+      string,
+      | readonly ReleaseVersion[]
+      | 'PERMISSION_DENIED'
+      | 'NOT_FOUND'
+      | 'RATE_LIMITED'
+      | 'FETCH_FAILED'
+    >;
+    releasesTruncated: boolean;
     notifierFails: boolean;
     enqueueEventFails: boolean;
     notifierReason: 'NOT_CONNECTED' | 'INVALID_OWNER' | 'NO_TARGET' | null;
@@ -107,6 +123,9 @@ export interface FakeWorld {
     settingsWriteFails: boolean;
     linkWriteFails: boolean;
     searchFails: boolean;
+    /** What discovery JQL returns, or the failure it reports. */
+    discovery:
+      DiscoveredIssue[] | 'INVALID_QUERY' | 'PERMISSION_DENIED' | 'RATE_LIMITED' | 'FETCH_FAILED';
     reporterAccountId: string;
     resolvable: Map<string, { issueId: string; issueKey: string } | 'PERMISSION_DENIED'>;
   };
@@ -141,6 +160,7 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
     queued: [] as { id: string; reason: string }[],
     gatewayCalls: [] as { commitmentId: string; deliveryCycle: number }[],
     logs: [] as { level: string; event: string; fields: Record<string, unknown> }[],
+    discoveryCalls: [] as { who: string; jql: string; extraFields: string[]; limit: number }[],
     behaviour: {
       facts: {
         outcome: 'UNAVAILABLE',
@@ -148,6 +168,9 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
         reason: 'FETCH_FAILED',
         detail: 'unset',
       } as DeliveryFacts | (() => DeliveryFacts | Promise<DeliveryFacts>),
+      evidence: null,
+      releases: new Map(),
+      releasesTruncated: false,
       notifierFails: false,
       enqueueEventFails: false,
       notifierReason: null,
@@ -162,6 +185,7 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
       settingsWriteFails: false,
       linkWriteFails: false,
       searchFails: false,
+      discovery: [],
       reporterAccountId: 'acct-customer-1',
       resolvable: new Map<string, { issueId: string; issueKey: string } | 'PERMISSION_DENIED'>(),
     },
@@ -603,6 +627,14 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
     },
     settings: {
       get: (k) => Promise.resolve(world.settings.get(k) ?? null),
+      getMany: (keys) =>
+        Promise.resolve(
+          new Map(
+            keys
+              .filter((k) => world.settings.has(k))
+              .map((k) => [k, world.settings.get(k) ?? ''] as const),
+          ),
+        ),
       set: (k, v) => {
         if (world.behaviour.settingsWriteFails) return Promise.reject(new Error('tidb timeout'));
         world.settings.set(k, v);
@@ -625,6 +657,33 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
         return Promise.resolve();
       },
     },
+    releases: {
+      list: (_who, projectKey) => {
+        const r = world.behaviour.releases.get(projectKey);
+        if (r === undefined) return Promise.resolve({ ok: false, reason: 'NOT_FOUND' });
+        if (typeof r === 'string') return Promise.resolve({ ok: false, reason: r });
+        return Promise.resolve({
+          ok: true,
+          versions: r,
+          truncated: world.behaviour.releasesTruncated,
+        });
+      },
+    },
+    evidence: {
+      read: (links) => {
+        const e = world.behaviour.evidence;
+        if (e === 'THROW') return Promise.reject(new Error('jira down'));
+        return Promise.resolve(
+          e ??
+            links.map((l): IssueEvidence => ({
+              read: 'FAILED',
+              issueId: l.issueId,
+              issueKey: l.issueKey,
+              role: l.role,
+            })),
+        );
+      },
+    },
     facts: {
       read: async () => {
         const f = world.behaviour.facts;
@@ -641,6 +700,12 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
       },
     },
     issueSearch: {
+      discover: (who, jql, extraFields, limit) => {
+        world.discoveryCalls.push({ who, jql, extraFields: [...extraFields], limit });
+        const d = world.behaviour.discovery;
+        if (typeof d === 'string') return Promise.resolve({ ok: false, reason: d });
+        return Promise.resolve({ ok: true, issues: d.slice(0, limit), more: d.length > limit });
+      },
       search: (_who, query) =>
         world.behaviour.searchFails
           ? Promise.resolve({ ok: false, reason: 'FETCH_FAILED' })

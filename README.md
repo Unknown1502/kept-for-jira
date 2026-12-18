@@ -13,11 +13,18 @@ and the Forge SQL adapters (tested on a SQLite harness) exist, along with:
 - event-driven recomputation with a durable inbox, retries and a daily repair;
 - customer acceptance through a Jira Service Management portal panel;
 - an administrator Automation Center that reports only what each automation has actually done;
-- the interface as a Forge Custom UI ([ADR 0014](docs/adr/0014-custom-ui-frontend.md)).
+- the interface as a Forge Custom UI ([ADR 0014](docs/adr/0014-custom-ui-frontend.md));
+- Promise Protection, Proof Pack and Dependencies ([ADR 0016](docs/adr/0016-promise-protection-center.md),
+  [0017](docs/adr/0017-proof-pack.md), [0018](docs/adr/0018-dependency-table.md));
+- Discovery: Jira issues suggested by administrator rules and approved by an editor
+  ([ADR 0019](docs/adr/0019-auto-discovery.md));
+- API functions that answer only the Forge module they belong to ([ADR 0020](docs/adr/0020-module-aware-authorization.md)).
 
-Not yet deployed or run on a live Jira site: see [docs/IMPLEMENTATION_CHECKLIST.md](docs/IMPLEMENTATION_CHECKLIST.md)
+Deployed to the Forge **development** environment (`forge deploy list`: 2026-12-18T14:50:12Z, Success, major
+version 2; the development installation reports Up-to-date). Staging and production were not deployed. Behaviour on
+the live Jira site has **not** been verified yet: see [docs/IMPLEMENTATION_CHECKLIST.md](docs/IMPLEMENTATION_CHECKLIST.md)
 and [ADR 0015](docs/adr/0015-real-product-no-demo-jsm-acceptance-automation-status.md) for exactly what is
-PASS / BLOCKED / NOT STARTED.
+PASS / BLOCKED / NOT TESTED.
 
 ```bash
 npm install

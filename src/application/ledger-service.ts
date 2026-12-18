@@ -64,6 +64,8 @@ export async function createCommitment(
   deps: Deps,
   caller: Caller,
   input: unknown,
+  /** Internal only (never from a payload): a pre-minted id, so a retried approval can find it. */
+  options: { readonly id?: string } = {},
 ): Promise<Result<EditorCommitmentView>> {
   const allowed = await requireEditor(deps, caller);
   if (!allowed.ok) return allowed;
@@ -72,7 +74,7 @@ export async function createCommitment(
 
   const reference = await allocateReference(deps, caller.accountId);
   const created = createDraft(record.value as unknown as CommitmentInput, {
-    id: deps.ids(),
+    id: options.id ?? deps.ids(),
     now: deps.clock.now(),
     actor: caller.accountId,
     isSynthetic: false,

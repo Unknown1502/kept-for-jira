@@ -420,6 +420,14 @@ h3 {
   background: var(--info-bg);
   color: var(--info-fg);
 }
+.pill.danger {
+  background: var(--breached-bg);
+  color: var(--breached-fg);
+}
+.pill.warning {
+  background: var(--at-risk-bg);
+  color: var(--at-risk-fg);
+}
 /* Automation Center: the word is always shown, so colour never carries the meaning alone. */
 .auto-OBSERVED {
   background: var(--on-track-bg);
@@ -1576,4 +1584,283 @@ dialog.dlg::backdrop {
 .setup-NEEDS_ATTENTION .setup-state {
   background: var(--at-risk-bg);
   color: var(--at-risk-fg);
+}
+
+/* Keyboard shortcut help: a definition list, because each key is a term with one meaning. */
+.keys {
+  margin: 0;
+  display: grid;
+  gap: 6px;
+}
+.keys-row {
+  display: grid;
+  grid-template-columns: minmax(96px, 140px) 1fr;
+  gap: 12px;
+  align-items: baseline;
+}
+.keys-row dt {
+  margin: 0;
+}
+.keys-row dd {
+  margin: 0;
+}
+kbd {
+  display: inline-block;
+  min-width: 22px;
+  padding: 1px 7px;
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}
+
+/* Evidence quality: words and a glyph carry the meaning; colour only reinforces it. */
+.pill.eq-ok {
+  background: var(--on-track-bg);
+  color: var(--on-track-fg);
+}
+.pill.eq-attention {
+  background: var(--at-risk-bg);
+  color: var(--at-risk-fg);
+}
+.pill.eq-unknown {
+  background: var(--unknown-bg);
+  color: var(--unknown-fg);
+}
+.eq-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.eq-item {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--at-risk-line);
+  border-radius: 6px;
+  padding: 8px 12px;
+  background: var(--surface-2);
+  display: grid;
+  gap: 2px;
+}
+.eq-value {
+  font-weight: 600;
+}
+
+/* Release impact */
+.tiles {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+.tile {
+  display: flex;
+  flex-direction: column-reverse;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  padding: 10px 12px;
+}
+.tile dd {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.tile dt {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.rel-flags {
+  margin: 0;
+  padding-left: 16px;
+}
+
+/* Forecast drift: theme tokens only, so Jira light and dark both apply. */
+.drift-chart {
+  width: 100%;
+  max-width: 560px;
+  height: auto;
+  display: block;
+}
+.drift-line {
+  stroke: var(--ink-2);
+  stroke-width: 1.5;
+}
+.drift-dot {
+  fill: var(--ink-2);
+}
+.drift-base {
+  fill: var(--surface);
+  stroke: var(--ink-2);
+  stroke-width: 1.5;
+}
+.drift-contract {
+  stroke: var(--at-risk-line);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+.drift-axis {
+  fill: var(--ink-3);
+  font-size: 10px;
+  font-family: var(--font);
+}
+
+.plain-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+/* Promise Protection: lists that are laid out as rows, not bulleted. */
+.bare-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* ---- Proof Pack ------------------------------------------------------------------------------- */
+.proof {
+  max-width: 920px;
+  margin: 0 auto;
+}
+.proof h1 {
+  font-size: 24px;
+}
+.proof-head {
+  padding-bottom: 12px;
+  border-bottom: 2px solid var(--ink);
+}
+.proof-sec h2 {
+  font-size: 16px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-strong);
+}
+.proof-sec h3 {
+  font-size: 13px;
+  margin-top: 6px;
+}
+.proof-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 24px;
+  margin: 0;
+}
+.proof-fact dt {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.proof-fact dd {
+  margin: 0;
+  font-weight: 600;
+}
+.no-print {
+  display: flex;
+}
+
+/*
+ * Printing: always the light palette (the page may be in Jira's dark theme), no navigation or
+ * buttons, tables that repeat their header on every page, and rows and sections that do not split.
+ * The variables below are the light ones, set again on the report so dark tokens never reach paper.
+ */
+@page {
+  margin: 14mm;
+}
+@media print {
+  html,
+  body {
+    background: #fff !important;
+    color: #172b4d !important;
+  }
+  .no-print,
+  .rail,
+  .tabs,
+  .dock-bar,
+  button {
+    display: none !important;
+  }
+  .page,
+  .page-inner,
+  .shell {
+    display: block;
+    padding: 0;
+    margin: 0;
+    background: #fff;
+  }
+  html[data-color-mode='dark'] .proof,
+  .proof {
+    --bg: #f7f6f2;
+    --surface: #ffffff;
+    --surface-2: #f1efe8;
+    --border: #dcd8cc;
+    --border-strong: #bfb9a8;
+    --ink: #1b1f23;
+    --ink-2: #4f555b;
+    --ink-3: #6b7177;
+    --accent: #1f4d3f;
+    --sel-bg: #f4f1e3;
+    --focus: #2457c5;
+    --link: #1d4fa8;
+    --danger: #9c2a1f;
+    --on-track-bg: #dcefe4;
+    --on-track-fg: #17613f;
+    --on-track-line: #2e8b62;
+    --watch-bg: #fbebc4;
+    --watch-fg: #7a5200;
+    --watch-line: #c98a0b;
+    --at-risk-bg: #fcddbf;
+    --at-risk-fg: #8a3f00;
+    --at-risk-line: #d9731a;
+    --breached-bg: #f8d9d5;
+    --breached-fg: #9c2a1f;
+    --breached-line: #c9382b;
+    --unplanned-bg: #fce5cc;
+    --unplanned-fg: #85470a;
+    --unplanned-line: #8a8f95;
+    --unknown-bg: #e8e8e4;
+    --unknown-fg: #4b5056;
+    --unknown-line: #8a8f95;
+    --delivered-bg: #dde7f7;
+    --delivered-fg: #1f4e9a;
+    --delivered-line: #2e6fd0;
+    --on-ink: #fff;
+    --on-line: #fff;
+    --ink-hover: #2c3338;
+    --edge-on-track: #b8dcc8;
+    --edge-watch: #ecd596;
+    --edge-at-risk: #f0c08f;
+    --edge-breached: #eab3ac;
+    --edge-unplanned: #f0c99b;
+    --banner-warning: #fff8e6;
+    --banner-error: #fdf0ee;
+    --banner-success: #eef8f2;
+    --banner-info: #eef4fd;
+    --info-bg: #dfe9f9;
+    --info-fg: #1c3f87;
+    --font: 'Inter', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+    --radius: 6px;
+    --radius-lg: 10px;
+    color-scheme: light;
+    color: #172b4d;
+    background: #fff;
+    max-width: none;
+  }
+  .proof-sec {
+    break-inside: avoid;
+  }
+  .proof-table thead {
+    display: table-header-group;
+  }
+  .proof-table tr {
+    break-inside: avoid;
+  }
+  .proof a {
+    color: inherit;
+    text-decoration: none;
+  }
 }

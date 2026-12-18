@@ -375,17 +375,62 @@ function sortRows(
   });
 }
 
-/**
- * The global ledger (Commitments page). One read of the ledger and the stored evaluations:
- * the summary sentence, the stats line, the filter chips and the table rows are all counted from
- * the same list, so they can never disagree. ARR is in the response only for editors.
- */
-export async function getLedgerView(
-  deps: Deps,
-  caller: Caller,
-  rawQuery: unknown,
-): Promise<Result<LedgerView>> {
-  const query = parseLedgerQuery(rawQuery);
+/** The ledger's filters, in one place so the table and the CSV export can never disagree. */
+function filterLedgerRows(
+  all: readonly LedgerRow[],
+  byId: ReadonlyMap<string, Loaded>,
+  query: LedgerQuery,
+  accountId: string,
+  dayFor: (l: Loaded) => DateOnly,
+): LedgerRow[] {
+  const needle = query.search.toLowerCase();
+  const inWindow = (l: Loaded | undefined): boolean => {
+    if (query.due === 'ANY') return true;
+    if (l === undefined) return false;
+    const state = l.commitment.lifecycleState;
+    if (state === 'FULFILLED' || state === 'WAIVED') return false;
+    const day = dayFor(l);
+    const due = l.commitment.dueDate;
+    if (query.due === 'OVERDUE') return due < day;
+    return due >= day && due <= addDays(day, query.due === 'NEXT_30' ? 30 : 90);
+  };
+  const filtered = all.filter((r) => {
+    if (query.bucket !== 'ALL' && r.bucket !== query.bucket) return false;
+    if (query.customer !== null && r.customerName !== query.customer) return false;
+    if (!inWindow(byId.get(r.id))) return false;
+    const linked = (byId.get(r.id)?.links.length ?? 0) > 0;
+    if (query.linked === 'LINKED' && !linked) return false;
+    if (query.linked === 'UNLINKED' && linked) return false;
+    if (query.owner === 'ME' && byId.get(r.id)?.commitment.ownerAccountId !== accountId)
+      return false;
+    if (needle.length === 0) return true;
+    const l = byId.get(r.id);
+    const keys = l?.links.map((x) => x.issueKey.toLowerCase()) ?? [];
+    return (
+      r.title.toLowerCase().includes(needle) ||
+      r.customerName.toLowerCase().includes(needle) ||
+      r.reference.toLowerCase().includes(needle) ||
+      keys.some((k) => k.includes(needle))
+    );
+  });
+  return filtered;
+}
+
+interface LoadedLedger {
+  readonly editor: boolean;
+  readonly display: Awaited<ReturnType<typeof getDisplaySettings>>;
+  readonly tz: string;
+  readonly truncated: boolean;
+  readonly items: readonly Loaded[];
+  readonly byId: ReadonlyMap<string, Loaded>;
+  readonly today: DateOnly;
+  readonly dayFor: (l: Loaded) => DateOnly;
+  readonly axis: Axis;
+  readonly all: readonly LedgerRow[];
+}
+
+/** One read of the ledger: every row built once, whether it is paged for the screen or exported. */
+async function loadLedgerRows(deps: Deps, caller: Caller): Promise<LoadedLedger> {
   const [editor, display, config, portfolio] = await Promise.all([
     isEditor(deps, caller),
     getDisplaySettings(deps),
@@ -411,6 +456,64 @@ export async function getLedgerView(
   const all = items.map((l) =>
     buildRow(l, dayFor(l), axis, editor, display.currency, tz, config.riskMarginDays),
   );
+
+  return {
+    editor,
+    display,
+    tz,
+    truncated: portfolio.truncated,
+    items,
+    byId,
+    today,
+    dayFor,
+    axis,
+    all,
+  };
+}
+
+export interface SelectedLedger {
+  readonly rows: readonly LedgerRow[];
+  readonly byId: ReadonlyMap<string, Loaded>;
+  readonly editor: boolean;
+  readonly currency: string;
+  readonly timeZone: string;
+  readonly today: DateOnly;
+  readonly truncated: boolean;
+}
+
+/** Every row matching the ledger query, filtered and sorted exactly like the screen, unpaged. */
+export async function selectLedgerRows(
+  deps: Deps,
+  caller: Caller,
+  rawQuery: unknown,
+): Promise<SelectedLedger> {
+  const query = parseLedgerQuery(rawQuery);
+  const l = await loadLedgerRows(deps, caller);
+  const filtered = filterLedgerRows(l.all, l.byId, query, caller.accountId, l.dayFor);
+  return {
+    rows: sortRows(filtered, l.byId, query.sort, query.direction),
+    byId: l.byId,
+    editor: l.editor,
+    currency: l.display.currency,
+    timeZone: l.tz,
+    today: l.today,
+    truncated: l.truncated,
+  };
+}
+
+/**
+ * The global ledger (Commitments page). One read of the ledger and the stored evaluations:
+ * the summary sentence, the stats line, the filter chips and the table rows are all counted from
+ * the same list, so they can never disagree. ARR is in the response only for editors.
+ */
+export async function getLedgerView(
+  deps: Deps,
+  caller: Caller,
+  rawQuery: unknown,
+): Promise<Result<LedgerView>> {
+  const query = parseLedgerQuery(rawQuery);
+  const { editor, display, tz, items, byId, today, dayFor, axis, all, truncated } =
+    await loadLedgerRows(deps, caller);
 
   const counts = Object.fromEntries(BUCKET_ORDER.map((b) => [b, 0])) as Record<
     LedgerBucket,
@@ -484,36 +587,7 @@ export async function getLedgerView(
     }),
   ];
 
-  const needle = query.search.toLowerCase();
-  const inWindow = (l: Loaded | undefined): boolean => {
-    if (query.due === 'ANY') return true;
-    if (l === undefined) return false;
-    const state = l.commitment.lifecycleState;
-    if (state === 'FULFILLED' || state === 'WAIVED') return false;
-    const day = dayFor(l);
-    const due = l.commitment.dueDate;
-    if (query.due === 'OVERDUE') return due < day;
-    return due >= day && due <= addDays(day, query.due === 'NEXT_30' ? 30 : 90);
-  };
-  const filtered = all.filter((r) => {
-    if (query.bucket !== 'ALL' && r.bucket !== query.bucket) return false;
-    if (query.customer !== null && r.customerName !== query.customer) return false;
-    if (!inWindow(byId.get(r.id))) return false;
-    const linked = (byId.get(r.id)?.links.length ?? 0) > 0;
-    if (query.linked === 'LINKED' && !linked) return false;
-    if (query.linked === 'UNLINKED' && linked) return false;
-    if (query.owner === 'ME' && byId.get(r.id)?.commitment.ownerAccountId !== caller.accountId)
-      return false;
-    if (needle.length === 0) return true;
-    const l = byId.get(r.id);
-    const keys = l?.links.map((x) => x.issueKey.toLowerCase()) ?? [];
-    return (
-      r.title.toLowerCase().includes(needle) ||
-      r.customerName.toLowerCase().includes(needle) ||
-      r.reference.toLowerCase().includes(needle) ||
-      keys.some((k) => k.includes(needle))
-    );
-  });
+  const filtered = filterLedgerRows(all, byId, query, caller.accountId, dayFor);
   const sorted = sortRows(filtered, byId, query.sort, query.direction);
   const pageCount = Math.max(1, Math.ceil(sorted.length / LEDGER_PAGE_SIZE));
   const page = Math.min(query.page, pageCount);
@@ -549,6 +623,6 @@ export async function getLedgerView(
     pageSize: LEDGER_PAGE_SIZE,
     pageCount,
     query: { ...query, page },
-    truncated: portfolio.truncated,
+    truncated,
   });
 }

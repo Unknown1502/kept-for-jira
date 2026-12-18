@@ -5,6 +5,18 @@ import { getAcceptanceSetup, listRequestTypes, listServiceDesks } from './accept
 import { getAutomationStatus } from './automation-status';
 import { getSetupStatus } from './setup-status';
 import { getAuditHistory } from './audit-history';
+import { getEvidenceQuality } from './evidence-quality';
+import { getForecastDrift } from './forecast-drift';
+import { exportLedgerCsv } from './ledger-export';
+import { getDependencyImpact } from './dependency-impact';
+import {
+  approveDiscoveryCandidate,
+  decideDiscoveryCandidate,
+  getDiscoveryInbox,
+} from './discovery';
+import { getProofPack } from './proof-pack';
+import { getProtectionCenter } from './protection-center';
+import { listReleaseVersions, previewReleaseSlip } from './release-impact';
 import {
   activateCommitment,
   createCommitment,
@@ -163,6 +175,22 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
   getLedgerView: (deps, caller, p) => getLedgerView(deps, caller, p['query']),
   getCommitmentView: withId((deps, caller, id) => getCommitmentView(deps, caller, id)),
   getRiskQueue: (deps, caller) => getRiskQueue(deps, caller),
+  // Promise Protection: the ranked, read-only list of what needs doing today (no ARR, saves nothing).
+  getProtectionCenter: (deps, caller) => getProtectionCenter(deps, caller),
+  // Which promises depend on the same Jira issue or release (read-only, no ARR).
+  getDependencyImpact: (deps, caller, p) => getDependencyImpact(deps, caller, p['query']),
+  // Auto-discovery (ADR 0019): suggestions from Jira, decided by an editor.
+  getDiscoveryInbox: (deps, caller) => getDiscoveryInbox(deps, caller),
+  approveDiscoveryCandidate: (deps, caller, p) => approveDiscoveryCandidate(deps, caller, p),
+  decideDiscoveryCandidate: (deps, caller, p) => decideDiscoveryCandidate(deps, caller, p),
+  // The customer-facing Proof Pack: a field-by-field allow-list, no ARR, identical for every role.
+  getProofPack: withId((deps, caller, id) => getProofPack(deps, caller, id)),
+  getEvidenceQuality: withId((deps, caller, id) => getEvidenceQuality(deps, caller, id)),
+  exportLedgerCsv: (deps, caller, p) => exportLedgerCsv(deps, caller, p['query']),
+  getForecastDrift: withId((deps, caller, id) => getForecastDrift(deps, caller, id)),
+  // Release what-if (read-only, never saved): versions of a project, then the impact of moving one.
+  listReleaseVersions: (deps, caller, p) => listReleaseVersions(deps, caller, p['projectKey']),
+  previewReleaseSlip: (deps, caller, p) => previewReleaseSlip(deps, caller, p),
   previewImport: (deps, caller, p) => previewImport(deps, caller, p['text'], p['mapping']),
   commitImport: (deps, caller, p) => commitImport(deps, caller, p['text'], p['mapping']),
   // JSM portal functions: the request key comes from the platform module context, never the
@@ -196,6 +224,42 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
 };
 
 export const API_FUNCTIONS: readonly string[] = Object.keys(HANDLERS);
+
+/**
+ * The Forge module an invocation came from, taken by the resolver from the platform-supplied
+ * context and never from the payload. One resolver serves every module, so without this a JSM
+ * portal customer (who may open only the acceptance panel) could call any other function by name.
+ */
+export type ModuleKind = 'GLOBAL_PAGE' | 'ISSUE_PANEL' | 'PORTAL';
+
+const MODULE_KINDS: readonly ModuleKind[] = ['GLOBAL_PAGE', 'ISSUE_PANEL', 'PORTAL'];
+
+/** Functions for the JSM portal acceptance panel. Nothing else may run there. */
+const PORTAL_FUNCTIONS: ReadonlySet<string> = new Set([
+  'getPortalAcceptance',
+  'confirmDelivery',
+  'reportGap',
+]);
+/** Functions for the Jira issue panel (they also need the host issue the platform supplies). */
+const ISSUE_PANEL_FUNCTIONS: ReadonlySet<string> = new Set(['getIssueContext', 'simulateSlip']);
+
+/**
+ * Where a function may run. Allow-list by exception: a function that is in neither set above is for
+ * the Kept page only, so a new function added later is closed to the portal and the panel by default.
+ */
+export function modulesAllowedFor(name: string): readonly ModuleKind[] {
+  if (PORTAL_FUNCTIONS.has(name)) return ['PORTAL'];
+  if (ISSUE_PANEL_FUNCTIONS.has(name)) return ['ISSUE_PANEL'];
+  return ['GLOBAL_PAGE'];
+}
+
+function moduleOf(caller: unknown): ModuleKind | null {
+  const value =
+    typeof caller === 'object' && caller !== null
+      ? (caller as Record<string, unknown>)['module']
+      : undefined;
+  return MODULE_KINDS.find((m) => m === value) ?? null;
+}
 
 function asPayload(value: unknown): Payload {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -244,7 +308,20 @@ export async function handleApiRequest(
       error: { code: 'FORBIDDEN', message: 'You must be signed in to use Kept.', field: null },
     };
   }
+  const module = moduleOf(caller);
   const handler = Object.hasOwn(HANDLERS, name) ? HANDLERS[name] : undefined;
+  if (handler !== undefined && (module === null || !modulesAllowedFor(name).includes(module))) {
+    // Fail closed: an unrecognised module (or a function the module may not run) gets nothing.
+    deps.logger.warn('api.module_denied', { fn: name, module: module ?? 'UNKNOWN' });
+    return {
+      ok: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'This request is not available from here.',
+        field: null,
+      },
+    };
+  }
   if (handler === undefined) {
     return {
       ok: false,

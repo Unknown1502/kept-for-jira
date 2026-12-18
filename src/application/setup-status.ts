@@ -5,7 +5,9 @@ import type { AcceptanceSetup } from './acceptance-setup';
 import { getAutomationStatus } from './automation-status';
 import type { AutomationItem } from './automation-status';
 import { loadPortfolio } from './presentation/portfolio';
+import type { Loaded } from './presentation/portfolio';
 import type { Caller, Deps } from './ports';
+import { EDITOR_GROUP_KEY } from './settings-service';
 import { isEditor } from './support';
 
 /**
@@ -20,7 +22,7 @@ export type SetupState =
 export type SetupTarget = 'create' | 'ledger' | 'unlinked' | 'settings' | 'automation';
 
 export interface SetupStep {
-  readonly key: 'record' | 'activate' | 'link' | 'acceptance' | 'events';
+  readonly key: 'editors' | 'record' | 'activate' | 'link' | 'acceptance' | 'events';
   readonly title: string;
   readonly state: SetupState;
   /** One sentence of the evidence behind the state. */
@@ -42,6 +44,30 @@ const ADMIN_ONLY = 'Only a Jira administrator can see this.';
 
 const n = (count: number, one: string, many: string): string =>
   `${String(count)} ${count === 1 ? one : many}`;
+
+function editorsStep(groupChosen: boolean, admin: boolean, editor: boolean): SetupStep {
+  const base = { key: 'editors', title: 'Choose who can record commitments' } as const;
+  if (!groupChosen) {
+    return {
+      ...base,
+      state: 'NOT_STARTED',
+      evidence: admin
+        ? 'No editor group is chosen, so nobody can record commitments yet. Choose a Jira group in Settings.'
+        : 'No editor group is chosen, so nobody can record commitments yet. Ask a Jira administrator to choose one.',
+      target: admin ? 'settings' : null,
+      note: null,
+    };
+  }
+  return {
+    ...base,
+    state: 'COMPLETED',
+    evidence: 'An editor group is chosen. Its members can record and change commitments.',
+    target: null,
+    note: editor
+      ? null
+      : 'You are not in that group, so Kept shows you as a viewer. Ask an administrator to add you.',
+  };
+}
 
 function recordStep(total: number, editor: boolean): SetupStep {
   const base = { key: 'record', title: 'Record a customer commitment', note: null } as const;
@@ -220,10 +246,23 @@ function eventsStep(status: Result<{ items: readonly AutomationItem[] }> | null)
 }
 
 export async function getSetupStatus(deps: Deps, caller: Caller): Promise<Result<SetupStatus>> {
-  const [editor, admin, portfolio] = await Promise.all([
+  return ok((await setupStatusFor(deps, caller, await loadPortfolio(deps))).status);
+}
+
+/**
+ * The same checklist from a portfolio that is already loaded, so a screen that needs both the
+ * portfolio and the setup state does not read every commitment twice. `admin` says whether the
+ * admin-only steps could be read at all.
+ */
+export async function setupStatusFor(
+  deps: Deps,
+  caller: Caller,
+  portfolio: { readonly items: readonly Loaded[]; readonly truncated: boolean },
+): Promise<{ readonly status: SetupStatus; readonly admin: boolean }> {
+  const [editor, admin, editorGroup] = await Promise.all([
     isEditor(deps, caller),
     deps.authorizer.isJiraAdmin(caller.accountId).catch(() => false),
-    loadPortfolio(deps),
+    deps.settings.get(EDITOR_GROUP_KEY),
   ]);
   const items = portfolio.items;
   const scoped = items.filter(
@@ -244,6 +283,7 @@ export async function getSetupStatus(deps: Deps, caller: Caller): Promise<Result
     : [null, null];
 
   const steps: SetupStep[] = [
+    editorsStep(editorGroup !== null && editorGroup.trim() !== '', admin, editor),
     recordStep(items.length, editor),
     activateStep(items.length, drafts),
     linkStep(counts, editor),
@@ -252,9 +292,12 @@ export async function getSetupStatus(deps: Deps, caller: Caller): Promise<Result
   ];
   // Acceptance is optional: it never keeps the checklist open.
   const required = steps.filter((s) => s.key !== 'acceptance' && s.state !== 'UNAVAILABLE');
-  return ok({
-    steps,
-    complete: required.every((s) => s.state === 'COMPLETED'),
-    truncated: portfolio.truncated,
-  });
+  return {
+    status: {
+      steps,
+      complete: required.every((s) => s.state === 'COMPLETED'),
+      truncated: portfolio.truncated,
+    },
+    admin,
+  };
 }

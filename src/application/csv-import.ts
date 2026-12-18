@@ -129,6 +129,57 @@ export function autoMap(headers: readonly string[]): Mapping {
   return out;
 }
 
+/**
+ * What is odd about the heading row: repeated headings, two headings that mean the same field,
+ * columns Kept does not import, and blank headings. The automatic mapping always uses the first
+ * match; these say so out loud instead of leaving it to be noticed.
+ */
+export function inspectHeaders(headers: readonly string[]): HeaderIssue[] {
+  const issues: HeaderIssue[] = [];
+  const seenName = new Map<string, number>();
+  const fieldColumns = new Map<ImportField, string[]>();
+  headers.forEach((raw, index) => {
+    const name = normaliseHeader(raw);
+    const shown = raw.replace(/^\uFEFF/, '').trim();
+    if (name.length === 0) {
+      issues.push({
+        kind: 'BLANK_HEADING',
+        message: `Column ${String(index + 1)} has no heading. It is not imported unless you map it.`,
+      });
+      return;
+    }
+    const first = seenName.get(name);
+    if (first !== undefined) {
+      issues.push({
+        kind: 'DUPLICATE_HEADING',
+        message: `“${shown}” is a heading in columns ${String(first + 1)} and ${String(index + 1)}. Automatic mapping uses column ${String(first + 1)}.`,
+      });
+      return;
+    }
+    seenName.set(name, index);
+    const match = IMPORT_FIELDS.find(
+      (f) => f.aliases.includes(name) || f.label.toLowerCase() === name,
+    );
+    if (match === undefined) {
+      issues.push({
+        kind: 'UNRECOGNISED',
+        message: `“${shown}” is not a Kept field, so it is not imported.`,
+      });
+      return;
+    }
+    fieldColumns.set(match.field, [...(fieldColumns.get(match.field) ?? []), shown]);
+  });
+  for (const [field, names] of fieldColumns) {
+    if (names.length < 2) continue;
+    const label = IMPORT_FIELDS.find((f) => f.field === field)?.label ?? field;
+    issues.push({
+      kind: 'DUPLICATE_FIELD',
+      message: `${names.map((n) => `“${n}”`).join(' and ')} both look like ${label}. Automatic mapping uses “${names[0] ?? ''}”.`,
+    });
+  }
+  return issues;
+}
+
 export type RowResult = 'READY' | 'INCOMPLETE' | 'INVALID';
 
 export interface ReviewedRow {
@@ -142,8 +193,18 @@ export interface ReviewedRow {
   readonly messages: readonly string[];
 }
 
+export type HeaderIssueKind =
+  'DUPLICATE_HEADING' | 'DUPLICATE_FIELD' | 'UNRECOGNISED' | 'BLANK_HEADING';
+
+/** A fact about the file's heading row. Never blocks by itself; the mapping step resolves it. */
+export interface HeaderIssue {
+  readonly kind: HeaderIssueKind;
+  readonly message: string;
+}
+
 export interface ImportReview {
   readonly headers: readonly string[];
+  readonly headerIssues: readonly HeaderIssue[];
   readonly mapping: Mapping;
   readonly missingRequired: readonly string[];
   readonly rows: readonly ReviewedRow[];
@@ -215,7 +276,8 @@ function review(
         'That is not a CSV file. Choose a .csv file exported from a spreadsheet.',
       ),
     );
-  const table = parseCsv(text);
+  // A byte-order mark in front of a quoted first heading would otherwise defeat the quoting.
+  const table = parseCsv(text.startsWith('\uFEFF') ? text.slice(1) : text);
   const [header, ...body] = table;
   if (header === undefined || header.length < 2)
     return err(
@@ -263,6 +325,11 @@ function review(
     const graceRaw = cell(r, mapping.graceDays);
     const invalid: string[] = [];
     const incomplete: string[] = [];
+    // Extra cells almost always mean an unquoted comma: reading on would shift every later column.
+    if (r.length > header.length)
+      invalid.push(
+        `This row has ${String(r.length)} cells but the file has ${String(header.length)} columns. Check for an unquoted comma.`,
+      );
     if (customerName.length === 0) invalid.push('Customer is required.');
     if (title.length === 0) invalid.push('Promise is required.');
     let dueDate = '';
@@ -344,7 +411,17 @@ function review(
     incomplete: rows.filter((r) => r.result === 'INCOMPLETE').length,
     invalid: rows.filter((r) => r.result === 'INVALID').length,
   };
-  return ok({ review: { headers: header, mapping, missingRequired, rows, counts }, candidates });
+  return ok({
+    review: {
+      headers: header,
+      headerIssues: inspectHeaders(header),
+      mapping,
+      missingRequired,
+      rows,
+      counts,
+    },
+    candidates,
+  });
 }
 
 async function existingIdentities(deps: Deps): Promise<Set<string>> {

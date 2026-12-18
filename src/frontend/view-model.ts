@@ -63,6 +63,10 @@ const AUDIT_LABELS: Readonly<Record<string, string>> = {
   RISK_STATUS_CHANGED: 'Status changed',
   IMPORT_COMMITTED: 'Imported',
   SETTINGS_CHANGED: 'Settings changed',
+  DISCOVERY_APPROVED: 'Created from a discovered Jira issue',
+  DISCOVERY_REJECTED: 'Discovery suggestion rejected',
+  DISCOVERY_DISMISSED: 'Discovery suggestion dismissed',
+  DISCOVERY_REOPENED: 'Discovery suggestion reopened',
   DEMO_RECORD_REMOVED: 'Demo record removed',
 };
 

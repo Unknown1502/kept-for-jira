@@ -1,6 +1,7 @@
 import type { AuditEvent } from '../domain/audit/audit-event';
 import type { Commitment, LifecycleState } from '../domain/commitments/commitment.entity';
 import type { DeliveryFacts, EvaluationStatus, LinkRole } from '../domain/forecast/forecast.types';
+import type { IssueEvidence } from '../domain/forecast/evidence-quality';
 import type { EvaluationOutcome } from '../domain/forecast/evaluation-outcome';
 import type { DateOnly, IsoInstant } from '../domain/shared/dates';
 import type { IdGenerator } from '../domain/shared/ids';
@@ -225,6 +226,8 @@ export interface AcceptanceRepository {
 
 export interface SettingsRepository {
   get(key: string): Promise<string | null>;
+  /** Several keys in one read; keys that are not stored are absent from the map. */
+  getMany(keys: readonly string[]): Promise<ReadonlyMap<string, string>>;
   set(key: string, value: string, actor: string, at: IsoInstant): Promise<void>;
   /**
    * Single-statement compare-and-set: writes `next` only if the stored value is still `expected`
@@ -250,6 +253,43 @@ export interface SettingsRepository {
 /** Reads current Jira facts. Implementations return UNAVAILABLE facts for expected failures. */
 export interface DeliveryFactsProvider {
   read(links: readonly CommitmentLink[]): Promise<DeliveryFacts>;
+}
+
+/**
+ * Reads the Jira fields behind the evidence-quality checks (assignee, last update, resolution, fix
+ * version release state). Strictly read-only, and separate from `DeliveryFactsProvider` so that
+ * what it reads can never change a forecast or its input hash. Never throws for an expected failure.
+ */
+export interface IssueEvidenceReader {
+  read(links: readonly CommitmentLink[]): Promise<readonly IssueEvidence[]>;
+}
+
+/** One Jira version (release) of a project, as the calling user may see it. */
+export interface ReleaseVersion {
+  readonly id: string;
+  readonly name: string;
+  readonly released: boolean;
+  readonly archived: boolean;
+  /** Date-only release date; null when the version has none. */
+  readonly releaseDate: DateOnly | null;
+}
+
+/** Lists a project's versions *as the calling user*, so Jira's permissions decide what is visible. */
+export interface ReleaseDirectory {
+  list(
+    asAccountId: string,
+    projectKey: string,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly versions: readonly ReleaseVersion[];
+        readonly truncated: boolean;
+      }
+    | {
+        readonly ok: false;
+        readonly reason: 'NOT_FOUND' | 'PERMISSION_DENIED' | 'RATE_LIMITED' | 'FETCH_FAILED';
+      }
+  >;
 }
 
 export interface IssueDirectory {
@@ -301,7 +341,39 @@ export interface ProjectDirectory {
 }
 
 /** Searches Jira *as the calling user* so only issues that user may see are offered for linking. */
+/** An issue found by the discovery rules, with only the extra fields the rules asked for. */
+export interface DiscoveredIssue extends IssueSummary {
+  readonly labels: readonly string[];
+  /** Last update in Jira (an instant), when reported. */
+  readonly updatedAt: string | null;
+  /** Raw values of the requested custom fields, keyed by field id. Interpreted by the caller. */
+  readonly extra: Readonly<Record<string, unknown>>;
+}
+
+export type DiscoverySearchResult =
+  | {
+      readonly ok: true;
+      readonly issues: readonly DiscoveredIssue[];
+      /** Jira has more matches than were returned. */
+      readonly more: boolean;
+    }
+  | {
+      readonly ok: false;
+      /** INVALID_QUERY: Jira rejected the JQL (a bad rule or an unknown field). */
+      readonly reason: 'INVALID_QUERY' | 'PERMISSION_DENIED' | 'RATE_LIMITED' | 'FETCH_FAILED';
+    };
+
 export interface IssueSearch {
+  /**
+   * Runs discovery JQL AS THE INVOKING USER, so Jira's own permissions decide what is seen. Refuses
+   * to answer for any other account.
+   */
+  discover(
+    asAccountId: string,
+    jql: string,
+    extraFields: readonly string[],
+    limit: number,
+  ): Promise<DiscoverySearchResult>;
   search(
     asAccountId: string,
     query: string,
@@ -508,6 +580,8 @@ export interface Deps {
   readonly acceptances: AcceptanceRepository;
   readonly settings: SettingsRepository;
   readonly facts: DeliveryFactsProvider;
+  readonly evidence: IssueEvidenceReader;
+  readonly releases: ReleaseDirectory;
   readonly issues: IssueDirectory;
   readonly issueSearch: IssueSearch;
   readonly projects: ProjectDirectory;

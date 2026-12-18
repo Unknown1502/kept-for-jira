@@ -711,6 +711,24 @@ export class SqlSettingsRepository implements SettingsRepository {
       : new RowReader('settings', rows[0]).string('setting_value');
   }
 
+  async getMany(keys: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const unique = [...new Set(keys)];
+    const found = new Map<string, string>();
+    // Bounded IN lists: one statement per 100 keys.
+    for (let i = 0; i < unique.length; i += 100) {
+      const chunk = unique.slice(i, i + 100);
+      const rows = await this.db.query(
+        `SELECT setting_key, setting_value FROM settings WHERE setting_key IN (${chunk.map(() => '?').join(', ')})`,
+        chunk,
+      );
+      for (const row of rows) {
+        const r = new RowReader('settings', row);
+        found.set(r.string('setting_key'), r.string('setting_value'));
+      }
+    }
+    return found;
+  }
+
   async set(key: string, value: string, actor: string, at: IsoInstant): Promise<void> {
     const when = instantToSql(at);
     // Upsert as one statement; the update clause avoids a read-then-write race.

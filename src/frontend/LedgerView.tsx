@@ -1,13 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
+import type { LedgerExport } from '../application/ledger-export';
 import type { LedgerView as LedgerModel } from '../application/presentation/ledger-view';
 import { callApi } from './api';
+import { downloadText } from './download';
+import { exportSummary } from './ledger-export-view';
 import { selectedRow } from './horizon-view';
 import { BUILT_IN_VIEWS, activeFilters, activeView } from './ledger-filters';
 import { HorizonMatrix } from './Matrix';
 import { ProofInspector } from './ProofInspector';
 import { SetupGuide } from './SetupGuide';
+import { useShortcut } from './ShortcutHost';
+import { stepSelection } from './shortcuts';
 import { Banner, Btn, Dialog, ErrorBanner, Loading, Spinner, valueOf } from './ui';
 import { useDebounced } from './use-debounced';
 import { useMedia } from './use-media';
@@ -51,6 +56,9 @@ export function LedgerView({ isEditor, onOpen, onCreate, onImport, onSetup }: Pr
   // Below 1100px the inspector opens as a dialog instead of docking beside the matrix.
   const docked = useMedia('(min-width: 1100px)');
   const [sheetOpen, setSheetOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportNote, setExportNote] = useState<string | null>(null);
 
   useEffect(() => {
     setQuery((q) => (q.search === settled ? q : patchQuery(q, { search: settled })));
@@ -61,6 +69,71 @@ export function LedgerView({ isEditor, onOpen, onCreate, onImport, onSetup }: Pr
     JSON.stringify(query),
   );
   const view = remote.data;
+
+  const exportCsv = async (): Promise<void> => {
+    setExporting(true);
+    setExportNote(null);
+    const r = await callApi<LedgerExport>('exportLedgerCsv', { query });
+    setExporting(false);
+    if (!r.ok) {
+      setExportNote('The export could not be prepared. Try again.');
+      return;
+    }
+    const started = downloadText(r.data.filename, r.data.csv);
+    setExportNote(
+      started ? exportSummary(r.data) : 'Your browser did not allow the download. Try again.',
+    );
+  };
+
+  // Keyboard shortcuts. Each returns false when it could not act, so the key keeps its default.
+  const moveSelection = (delta: -1 | 1): boolean => {
+    if (view === null || view.rows.length === 0) return false;
+    const current = selectedRow(view.rows, selectedId);
+    const next = stepSelection(
+      view.rows.map((r) => r.id),
+      current?.id ?? null,
+      delta,
+    );
+    if (next === null) return false;
+    setSelectedId(next);
+    requestAnimationFrame(() => {
+      document.querySelector('.mx-row.sel')?.scrollIntoView({ block: 'nearest' });
+    });
+    return true;
+  };
+  const goToPage = (delta: -1 | 1): boolean => {
+    if (view === null || remote.loading) return false;
+    const target = view.page + delta;
+    if (target < 1 || target > view.pageCount) return false;
+    setQuery((q) => patchQuery(q, { page: target }));
+    return true;
+  };
+  useShortcut('focus-search', () => {
+    if (searchRef.current === null) return false;
+    searchRef.current.focus();
+    searchRef.current.select();
+    return true;
+  });
+  useShortcut('next-row', () => moveSelection(1));
+  useShortcut('previous-row', () => moveSelection(-1));
+  useShortcut('open-selected', () => {
+    const row = view === null ? null : selectedRow(view.rows, selectedId);
+    if (row === null) return false;
+    onOpen(row.id);
+    return true;
+  });
+  useShortcut('next-page', () => goToPage(1));
+  useShortcut('previous-page', () => goToPage(-1));
+  useShortcut('refresh', () => {
+    if (remote.loading) return false;
+    remote.reload();
+    return true;
+  });
+  useShortcut('clear-search', () => {
+    if (searchText === '') return false;
+    setSearchText('');
+    return true;
+  });
 
   const clearFilters = (): void => {
     setSearchText('');
@@ -125,6 +198,14 @@ export function LedgerView({ isEditor, onOpen, onCreate, onImport, onSetup }: Pr
               </Btn>
             ) : null}
             {canEdit ? <Btn onClick={onImport}>Import CSV</Btn> : null}
+            <Btn
+              disabled={exporting}
+              onClick={() => {
+                void exportCsv();
+              }}
+            >
+              {exporting ? 'Preparing…' : 'Export CSV'}
+            </Btn>
             <Btn disabled={remote.loading} onClick={remote.reload}>
               Refresh
             </Btn>
@@ -132,6 +213,12 @@ export function LedgerView({ isEditor, onOpen, onCreate, onImport, onSetup }: Pr
           </div>
         </div>
       </header>
+
+      {exportNote === null ? null : (
+        <p className="muted sm" role="status">
+          {exportNote}
+        </p>
+      )}
 
       <SetupGuide
         refreshKey={String(view.total)}
@@ -210,6 +297,7 @@ export function LedgerView({ isEditor, onOpen, onCreate, onImport, onSetup }: Pr
               <label htmlFor="ledger-search">Search commitments or customers</label>
               <input
                 id="ledger-search"
+                ref={searchRef}
                 className="input"
                 type="search"
                 value={searchText}

@@ -1,4 +1,5 @@
 import type {
+  DiscoveredIssue,
   IssueDirectory,
   IssuePropertyWriter,
   IssueSearch,
@@ -63,6 +64,56 @@ export function createJiraIssueDirectory(options: {
       }
     },
 
+    async discover(asAccountId, jql, extraFields, limit) {
+      if (asAccountId !== options.invokerAccountId) return { ok: false, reason: 'FETCH_FAILED' };
+      const extras = extraFields.filter((f) => CUSTOM_FIELD_RE.test(f));
+      try {
+        const response = await withRetry(
+          () =>
+            gateway.searchIssues('user', {
+              jql,
+              fields: [...SUMMARY_FIELDS, 'labels', 'updated', ...extras],
+              maxResults: Math.min(Math.max(limit, 1), 50),
+            }),
+          sleep,
+        );
+        // Jira answers 400 to JQL it cannot run (bad syntax, an unknown or hidden field).
+        if (response.status === 400) return { ok: false, reason: 'INVALID_QUERY' };
+        // Still throttled after the retries: say so, so the inbox can ask the user to wait.
+        if (response.status === 429) return { ok: false, reason: 'RATE_LIMITED' };
+        if (response.status < 200 || response.status >= 300) {
+          const reason = failureOf(response.status);
+          return { ok: false, reason: reason === 'NOT_FOUND' ? 'FETCH_FAILED' : reason };
+        }
+        const body = asRecord(response.body);
+        const issues = body?.['issues'];
+        if (!Array.isArray(issues)) return { ok: false, reason: 'FETCH_FAILED' };
+        const found: DiscoveredIssue[] = [];
+        for (const entry of issues) {
+          const record = asRecord(entry);
+          const summary = summaryOf(record);
+          if (summary === null) continue;
+          const fields = asRecord(record?.['fields']);
+          const labels = fields?.['labels'];
+          found.push({
+            ...summary,
+            labels: Array.isArray(labels)
+              ? labels.filter((l): l is string => typeof l === 'string').slice(0, 50)
+              : [],
+            updatedAt: text(fields, 'updated'),
+            extra: Object.fromEntries(extras.map((f) => [f, fields?.[f] ?? null])),
+          });
+        }
+        const more =
+          body?.['isLast'] === false ||
+          (typeof body?.['nextPageToken'] === 'string' && body['nextPageToken'] !== '');
+        return { ok: true, issues: found, more };
+      } catch {
+        logger.error('jira.discovery_failed', {});
+        return { ok: false, reason: 'FETCH_FAILED' };
+      }
+    },
+
     async search(asAccountId, query, limit, projectKey = null) {
       if (asAccountId !== options.invokerAccountId) return { ok: false, reason: 'FETCH_FAILED' };
       if (projectKey !== null && !PROJECT_KEY_RE.test(projectKey)) {
@@ -73,16 +124,7 @@ export function createJiraIssueDirectory(options: {
           () =>
             gateway.searchIssues('user', {
               jql: buildSearchJql(query, projectKey),
-              fields: [
-                'summary',
-                'issuetype',
-                'status',
-                'project',
-                'assignee',
-                'duedate',
-                'fixVersions',
-                'parent',
-              ],
+              fields: [...SUMMARY_FIELDS],
               maxResults: Math.min(Math.max(limit, 1), 25),
             }),
           sleep,
@@ -94,23 +136,8 @@ export function createJiraIssueDirectory(options: {
         if (!Array.isArray(issues)) return { ok: false, reason: 'FETCH_FAILED' };
         const found: IssueSummary[] = [];
         for (const entry of issues) {
-          const record = asRecord(entry);
-          const fields = asRecord(record?.['fields']);
-          const issueId = text(record, 'id');
-          const issueKey = text(record, 'key');
-          if (issueId === null || issueKey === null) continue;
-          found.push({
-            issueId,
-            issueKey,
-            summary: text(fields, 'summary') ?? issueKey,
-            issueType: text(asRecord(fields?.['issuetype']), 'name') ?? 'Issue',
-            statusName: text(asRecord(fields?.['status']), 'name') ?? 'Unknown',
-            projectKey: text(asRecord(fields?.['project']), 'key') ?? '',
-            assigneeName: text(asRecord(fields?.['assignee']), 'displayName'),
-            dueDate: dateText(fields?.['duedate']),
-            fixVersions: versionsOf(fields?.['fixVersions']),
-            parentKey: text(asRecord(fields?.['parent']), 'key'),
-          });
+          const summary = summaryOf(asRecord(entry));
+          if (summary !== null) found.push(summary);
         }
         return { ok: true, issues: found };
       } catch {
@@ -122,6 +149,37 @@ export function createJiraIssueDirectory(options: {
 }
 
 const KEY_RE = /^[A-Za-z][A-Za-z0-9_]*-\d+$/;
+const CUSTOM_FIELD_RE = /^customfield_\d{1,9}$/;
+
+const SUMMARY_FIELDS = [
+  'summary',
+  'issuetype',
+  'status',
+  'project',
+  'assignee',
+  'duedate',
+  'fixVersions',
+  'parent',
+] as const;
+
+function summaryOf(record: Record<string, unknown> | null): IssueSummary | null {
+  const fields = asRecord(record?.['fields']);
+  const issueId = text(record, 'id');
+  const issueKey = text(record, 'key');
+  if (issueId === null || issueKey === null) return null;
+  return {
+    issueId,
+    issueKey,
+    summary: text(fields, 'summary') ?? issueKey,
+    issueType: text(asRecord(fields?.['issuetype']), 'name') ?? 'Issue',
+    statusName: text(asRecord(fields?.['status']), 'name') ?? 'Unknown',
+    projectKey: text(asRecord(fields?.['project']), 'key') ?? '',
+    assigneeName: text(asRecord(fields?.['assignee']), 'displayName'),
+    dueDate: dateText(fields?.['duedate']),
+    fixVersions: versionsOf(fields?.['fixVersions']),
+    parentKey: text(asRecord(fields?.['parent']), 'key'),
+  };
+}
 /** A Jira project key: validated before it is ever placed in JQL. */
 export const PROJECT_KEY_RE = /^[A-Z][A-Z0-9_]{1,49}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

@@ -349,4 +349,18 @@ describe('settings repository', () => {
     );
     expect(await repo.get('editor_group')).toBe('ledger-team');
   });
+
+  it('reads many keys at once, in bounded statements, returning only those that exist', async () => {
+    const harness = createSqliteHarness();
+    const repo = new SqlSettingsRepository(harness.executor);
+    const at = instant('2026-12-12T09:00:00.000Z');
+    expect((await repo.getMany([])).size).toBe(0);
+    const keys = Array.from({ length: 250 }, (_, n) => `discovery:${String(20_000 + n)}`);
+    for (const k of keys.filter((_, n) => n % 50 === 0)) await repo.set(k, `v-${k}`, 'acct-1', at);
+    // Duplicates are asked for once; a key with SQL in it is just a key that does not exist.
+    const found = await repo.getMany([...keys, keys[0] ?? '', "x' OR '1'='1"]);
+    expect([...found.entries()]).toEqual(
+      keys.filter((_, n) => n % 50 === 0).map((k) => [k, `v-${k}`]),
+    );
+  });
 });

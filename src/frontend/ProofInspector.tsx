@@ -16,6 +16,8 @@ import { allowedActions } from './detail-view-model';
 import { evidenceLines, jiraChipValue, QUICK_SHIFTS, riskChipValue } from './horizon-view';
 import { clampDelay, delayLabel, MAX_SLIDER_DAYS } from './issue-view-model';
 import { Btn, ErrorBanner, JiraLink, Loading, Pill, RiskPill } from './ui';
+import { EvidenceQualityBody } from './EvidenceQualityCard';
+import { ForecastDriftBody } from './ForecastDriftCard';
 import { useRemote } from './use-remote';
 
 interface Props {
@@ -309,6 +311,14 @@ export function ProofInspector({ row, isEditor, onOpenDossier, onChanged }: Prop
 
         <Section title="Deterministic date evidence">
           <Evidence row={row} />
+        </Section>
+
+        <Section title="Evidence quality">
+          <EvidenceQualityBody id={row.id} />
+        </Section>
+
+        <Section title="Forecast drift">
+          <ForecastDriftBody id={row.id} />
         </Section>
 
         <Section title="Shared Jira issue blast radius">

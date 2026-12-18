@@ -72,3 +72,41 @@ export function applyDelay(facts: DeliveryFacts, issueId: string, days: number):
     }),
   };
 }
+
+function setVersionDate(v: FixVersionFact, versionId: string, date: DateOnly): FixVersionFact {
+  // A released version is history, and a version with no date has nothing to move.
+  return v.id !== versionId || v.released || v.releaseDate === null
+    ? v
+    : { ...v, releaseDate: date };
+}
+
+/**
+ * Pure release what-if: a COPY of the facts in which the one fix version `versionId` is released on
+ * `date`, wherever the open linked issues and their open children carry it. Every other date stays,
+ * the input is never mutated, and the SAME facts object comes back when nothing carries a movable
+ * version of that id (released, undated, absent), so a caller can tell "no effect" from "moved".
+ */
+export function applyVersionDate(
+  facts: DeliveryFacts,
+  versionId: string,
+  date: DateOnly,
+): DeliveryFacts {
+  if (facts.outcome !== 'AVAILABLE') return facts;
+  // Each helper hands back the SAME array when nothing in it moved, so "unchanged" is an identity check.
+  const move = (versions: readonly FixVersionFact[]): readonly FixVersionFact[] => {
+    const next = versions.map((v) => setVersionDate(v, versionId, date));
+    return next.some((v, i) => v !== versions[i]) ? next : versions;
+  };
+  const issues = facts.issues.map((fact): LinkedIssueFact => {
+    if (fact.availability !== 'OK' || fact.isDone) return fact;
+    const fixVersions = move(fact.fixVersions);
+    const openChildren = fact.openChildren.map((c) => {
+      const moved = move(c.fixVersions);
+      return moved === c.fixVersions ? c : { ...c, fixVersions: moved };
+    });
+    const unchanged =
+      fixVersions === fact.fixVersions && openChildren.every((c, i) => c === fact.openChildren[i]);
+    return unchanged ? fact : { ...fact, fixVersions, openChildren };
+  });
+  return issues.every((f, i) => f === facts.issues[i]) ? facts : { ...facts, issues };
+}

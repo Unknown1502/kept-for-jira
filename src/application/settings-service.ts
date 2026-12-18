@@ -1,3 +1,5 @@
+import { DISCOVERY_RULES_KEY, parseDiscoveryRules, readDiscoveryRules } from './discovery-rules';
+import type { DiscoveryRules } from './discovery-rules';
 import { createAuditEvent } from '../domain/audit/audit-event';
 import { isValidTimeZone } from '../domain/shared/dates';
 import { conflict, validationError } from '../domain/shared/domain-error';
@@ -27,6 +29,8 @@ export {
 
 export const EDITOR_GROUP_KEY = 'editor_group';
 
+export type { DiscoveryRules } from './discovery-rules';
+
 export interface SettingsView {
   readonly editorGroup: string | null;
   /** IANA zone that defines "today" for due dates and the daily sweep. */
@@ -41,6 +45,42 @@ export interface SettingsView {
   readonly jsmServiceDeskId: string | null;
   /** JSM request type used for them; null until chosen. */
   readonly jsmRequestTypeId: string | null;
+  /** Auto-discovery rules (ADR 0019); null until an administrator saves them. */
+  readonly discovery: DiscoveryRules | null;
+}
+
+/**
+ * Whether the editor group works, as far as Kept can tell for the administrator looking at it.
+ * Kept asks Jira only about the invoking user's own groups (scope `read:jira-user`), so it can say
+ * whether *you* are in the group, not whether the group exists or who else is in it.
+ *  - NOT_SET: no group is named, so nobody is an editor.
+ *  - MEMBER / NOT_MEMBER: Jira answered for you.
+ *  - UNVERIFIED: Jira could not be asked just now; this is not the same as "not set".
+ */
+export type EditorGroupCheck = 'NOT_SET' | 'MEMBER' | 'NOT_MEMBER' | 'UNVERIFIED';
+
+/** The group name the setup instructions suggest. Kept never creates or picks a group itself. */
+export const SUGGESTED_EDITOR_GROUP = 'kept-commitment-editors';
+
+export interface SettingsResponse extends SettingsView {
+  readonly editorGroupCheck: EditorGroupCheck;
+}
+
+async function editorGroupCheck(
+  deps: Deps,
+  caller: Caller,
+  view: SettingsView,
+): Promise<SettingsResponse> {
+  if (view.editorGroup === null || view.editorGroup.trim() === '') {
+    return { ...view, editorGroupCheck: 'NOT_SET' };
+  }
+  try {
+    const member = await deps.authorizer.isEditor(caller.accountId);
+    return { ...view, editorGroupCheck: member ? 'MEMBER' : 'NOT_MEMBER' };
+  } catch {
+    deps.logger.error('settings.editor_group_check_failed', {});
+    return { ...view, editorGroupCheck: 'UNVERIFIED' };
+  }
 }
 
 export interface SettingsPatch {
@@ -54,6 +94,8 @@ export interface SettingsPatch {
   readonly jsmRequestTypeId?: unknown;
   /** `{ [customerKey]: accountId | '' }`: who each customer's acceptance requests are raised for. */
   readonly customerContacts?: unknown;
+  /** Auto-discovery rules, validated by `parseDiscoveryRules`. */
+  readonly discovery?: unknown;
 }
 
 const GROUP_RE = /^[\w .@()-]{1,255}$/u;
@@ -70,16 +112,18 @@ function hasControlCharacter(value: string): boolean {
 }
 
 async function readSettings(deps: Deps): Promise<SettingsView> {
-  const [group, zone, currency, margin, window, vendor, desk, requestType] = await Promise.all([
-    deps.settings.get(EDITOR_GROUP_KEY),
-    deps.settings.get(TIME_ZONE_KEY),
-    deps.settings.get(CURRENCY_KEY),
-    deps.settings.get(SETTING_KEYS.riskMarginDays),
-    deps.settings.get(SETTING_KEYS.unplannedWindowDays),
-    deps.settings.get(VENDOR_NAME_KEY),
-    deps.settings.get(JSM_SERVICE_DESK_KEY),
-    deps.settings.get(JSM_REQUEST_TYPE_KEY),
-  ]);
+  const [group, zone, currency, margin, window, vendor, desk, requestType, discovery] =
+    await Promise.all([
+      deps.settings.get(EDITOR_GROUP_KEY),
+      deps.settings.get(TIME_ZONE_KEY),
+      deps.settings.get(CURRENCY_KEY),
+      deps.settings.get(SETTING_KEYS.riskMarginDays),
+      deps.settings.get(SETTING_KEYS.unplannedWindowDays),
+      deps.settings.get(VENDOR_NAME_KEY),
+      deps.settings.get(JSM_SERVICE_DESK_KEY),
+      deps.settings.get(JSM_REQUEST_TYPE_KEY),
+      deps.settings.get(DISCOVERY_RULES_KEY),
+    ]);
   const m = margin === null ? NaN : Number(margin);
   const w = window === null ? NaN : Number(window);
   return {
@@ -90,13 +134,14 @@ async function readSettings(deps: Deps): Promise<SettingsView> {
     vendorName: vendor === null || vendor.trim() === '' ? null : vendor,
     jsmServiceDeskId: desk !== null && JSM_ID_RE.test(desk) ? desk : null,
     jsmRequestTypeId: requestType !== null && JSM_ID_RE.test(requestType) ? requestType : null,
+    discovery: readDiscoveryRules(discovery),
   };
 }
 
 /** Settings contain no commercial data; any Jira administrator may read them. */
-export async function getSettings(deps: Deps, caller: Caller): Promise<Result<SettingsView>> {
+export async function getSettings(deps: Deps, caller: Caller): Promise<Result<SettingsResponse>> {
   const allowed = await requireAdmin(deps, caller);
-  return allowed.ok ? ok(await readSettings(deps)) : allowed;
+  return allowed.ok ? ok(await editorGroupCheck(deps, caller, await readSettings(deps))) : allowed;
 }
 
 /**
@@ -108,7 +153,7 @@ export async function updateSettings(
   deps: Deps,
   caller: Caller,
   patch: unknown,
-): Promise<Result<SettingsView>> {
+): Promise<Result<SettingsResponse>> {
   const allowed = await requireAdmin(deps, caller);
   if (!allowed.ok) return allowed;
   if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
@@ -171,7 +216,18 @@ export async function updateSettings(
     if (!contacts.ok) return contacts;
     writes.push(...contacts.value);
   }
-  if (writes.length === 0) return ok(await readSettings(deps));
+  if (p.discovery !== undefined) {
+    const rules = parseDiscoveryRules(p.discovery);
+    if (!rules.ok) {
+      const field =
+        rules.error.field === 'discovery' ? 'discovery' : `discovery.${rules.error.field ?? ''}`;
+      return err(validationError(field, rules.error.message));
+    }
+    writes.push([DISCOVERY_RULES_KEY, JSON.stringify(rules.value)]);
+  }
+  const respond = async (): Promise<Result<SettingsResponse>> =>
+    ok(await editorGroupCheck(deps, caller, await readSettings(deps)));
+  if (writes.length === 0) return respond();
 
   // A retry of a change that already took effect (lost reply, crash after the write) is a no-op.
   const settledFirst = await settlePendingSettings(deps);
@@ -179,7 +235,7 @@ export async function updateSettings(
   const before = await readSettings(deps);
   const current = await Promise.all(writes.map(([key]) => deps.settings.get(key)));
   const changes = writes.filter(([, value], i) => (current[i] ?? '') !== value);
-  if (changes.length === 0) return ok(before);
+  if (changes.length === 0) return respond();
 
   // Write-ahead: the event, carrying exactly what must be written, claims the single outbox slot
   // first; the settings are written second; the event is copied to the audit table last. A crash
@@ -203,7 +259,7 @@ export async function updateSettings(
     deps.logger.error('settings.settle_deferred', {});
     return err(conflict(FINALISING));
   }
-  return ok(await readSettings(deps));
+  return respond();
 }
 
 const MAX_CONTACTS = 200;
@@ -272,6 +328,8 @@ const REDOABLE_KEYS: readonly string[] = [
   VENDOR_NAME_KEY,
   JSM_SERVICE_DESK_KEY,
   JSM_REQUEST_TYPE_KEY,
+  // Validated before the event was written, and re-validated on every read (readDiscoveryRules).
+  DISCOVERY_RULES_KEY,
 ];
 
 function parseChanges(json: string | null): [string, string][] | null {

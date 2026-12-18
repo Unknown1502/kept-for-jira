@@ -341,3 +341,75 @@ describe('commitImport (step 4)', () => {
     expect(r.ok && r.value.rows[0]?.result).toBe('INVALID');
   });
 });
+
+describe('header checks (previewImport)', () => {
+  async function headerIssues(text: string): Promise<{ kind: string; message: string }[]> {
+    const world = makeWorld();
+    const r = await previewImport(world.deps, EDITOR, text, {});
+    if (!r.ok) throw new Error(r.error.message);
+    return [...r.value.headerIssues];
+  }
+
+  it('a clean file has no header issues', async () => {
+    expect(await headerIssues(csv(READY))).toEqual([]);
+  });
+
+  it('a byte-order mark is stripped from the first heading shown back to the user', async () => {
+    const world = makeWorld();
+    const r = await previewImport(world.deps, EDITOR, `\uFEFF${csv(READY)}`, {});
+    expect(r.ok && r.value.headers[0]).toBe('Customer');
+    expect(r.ok && r.value.counts.ready).toBe(1);
+  });
+
+  it('reports a heading that appears twice, and which one is used', async () => {
+    const issues = await headerIssues(
+      'Customer,Promise,Contract date,Customer\nAcme,Thing,2027-01-31,Other',
+    );
+    expect(issues.map((i) => i.kind)).toContain('DUPLICATE_HEADING');
+    expect(issues.find((i) => i.kind === 'DUPLICATE_HEADING')?.message).toContain('Customer');
+  });
+
+  it('reports two different headings that both look like the same field', async () => {
+    const issues = await headerIssues(
+      'Customer,Promise,Contract date,Due date\nAcme,Thing,2027-01-31,2027-02-01',
+    );
+    const dup = issues.find((i) => i.kind === 'DUPLICATE_FIELD');
+    expect(dup?.message).toContain('Contract date');
+    expect(dup?.message).toContain('Due date');
+  });
+
+  it('reports columns that will not be imported, and blank headings', async () => {
+    const issues = await headerIssues(
+      'Customer,Promise,Contract date,Region,\nAcme,Thing,2027-01-31,EMEA,x',
+    );
+    expect(issues.filter((i) => i.kind === 'UNRECOGNISED').map((i) => i.message)).toEqual([
+      expect.stringContaining('Region'),
+    ]);
+    expect(issues.some((i) => i.kind === 'BLANK_HEADING')).toBe(true);
+  });
+
+  it('a row with more cells than headings is skipped, not silently shifted', async () => {
+    const world = makeWorld();
+    const r = await previewImport(
+      world.deps,
+      EDITOR,
+      `${HEADER}\nAcme Health,Reports,2027-01-31,1000,Late fee,acct-1,0,EXTRA,CELLS`,
+      {},
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.rows[0]?.result).toBe('INVALID');
+    expect(r.value.rows[0]?.messages.join(' ')).toMatch(/9 cells.*7 columns/);
+  });
+
+  it('a row with fewer cells than headings is still read (trailing blanks)', async () => {
+    const world = makeWorld();
+    const r = await previewImport(
+      world.deps,
+      EDITOR,
+      `${HEADER}\nAcme Health,Reports,2027-01-31`,
+      {},
+    );
+    expect(r.ok && r.value.rows[0]?.result).toBe('INCOMPLETE');
+  });
+});
