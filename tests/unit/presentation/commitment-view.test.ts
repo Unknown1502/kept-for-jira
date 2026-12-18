@@ -6,8 +6,10 @@ import {
   waiveCommitment,
 } from '../../../src/application/ledger-service';
 import { getCommitmentView } from '../../../src/application/presentation/commitment-view';
+import { recomputeCommitment } from '../../../src/application/recompute';
 import type { CommitmentViewModel } from '../../../src/application/presentation/commitment-view';
 import { SETTING_KEYS } from '../../../src/application/support';
+import { issue } from '../../helpers/builders';
 import { makeWorld } from '../../helpers/fakes';
 import {
   createDemoWorld,
@@ -299,6 +301,23 @@ describe('other states', () => {
       'Jira did not respond. These rows show what Kept last knew about the links.',
     );
     expect(v.nextStep.text).toContain("Kept can't read the linked work (PLAT-12)");
+  });
+
+  it('work Kept can read but that carries no date: Unknown, and the advice is to add a date, not about access (seen live)', async () => {
+    const d = await createDemoWorld();
+    d.jira.issues['PLAT-12'] = issue({ issueId: '10001', issueKey: 'PLAT-12', fixVersions: [] });
+    await recomputeCommitment(d.world.deps, {
+      commitmentId: REF_ID('C-101'),
+      trigger: 'manual_reevaluate',
+      correlationId: 'no-dates',
+    });
+    const v = await detail(d, 'C-101');
+    expect(v.status.risk?.label).toBe('Unknown');
+    expect(v.nextStep.text).not.toContain("can't read");
+    expect(v.nextStep.text).toContain('PLAT-12');
+    expect(v.nextStep.text).toMatch(/due date/);
+    expect(v.nextStep.text).toMatch(/fix version/);
+    expect(v.nextStep.action.kind).toBe('open-issue');
   });
 
   it('the watch advice follows the configured margin', async () => {

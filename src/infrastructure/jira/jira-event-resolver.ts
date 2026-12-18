@@ -26,9 +26,11 @@ export function createJiraEventResolver(options: {
       try {
         const r = await withRetry(() => gateway.getIssue('app', issueId, ['parent']), sleep);
         if (r.status < 200 || r.status >= 300) return { ok: false, reason: failureOf(r.status) };
-        const fields = asRecord(asRecord(r.body)?.['fields']);
-        if (fields === null) return { ok: false, reason: 'FETCH_FAILED' };
-        const parent = fields['parent'];
+        const body = asRecord(r.body);
+        if (body === null) return { ok: false, reason: 'FETCH_FAILED' };
+        // Jira leaves out `fields` entirely when the only requested field is empty, which is what an
+        // issue with no parent looks like. That is "no parent", not a failed lookup.
+        const parent = asRecord(body['fields'])?.['parent'];
         if (parent === null || parent === undefined) return { ok: true, parentId: null };
         const parentId = idOf(asRecord(parent)?.['id']);
         return parentId === null ? { ok: false, reason: 'FETCH_FAILED' } : { ok: true, parentId };

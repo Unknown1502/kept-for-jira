@@ -7,7 +7,14 @@ import type { EditorCommitmentView } from '../application/views';
 import { callApi } from './api';
 import { Banner, Btn, ErrorBanner, Field, FormSection, PageHeader, valueOf } from './ui';
 import { useDebounced } from './use-debounced';
-import { buildCommitmentPayload, diffPatch, EMPTY_FORM, minorUnitsToInput } from './view-model';
+import {
+  buildCommitmentPayload,
+  DESCRIPTION_FIELD,
+  diffPatch,
+  EMPTY_FORM,
+  minorUnitsToInput,
+  reasonPrompt,
+} from './view-model';
 import type { CommitmentFormState, FieldErrors } from './view-model';
 
 interface Props {
@@ -219,6 +226,17 @@ export function CommitmentForm({
       setErrors(built.errors);
       return;
     }
+    // Presence only, as for the other required fields: the server enforces the rule again.
+    if (existing !== null) {
+      const need = reasonPrompt(
+        existing.lifecycleState,
+        diffPatch(existing as unknown as Record<string, unknown>, built.body),
+      );
+      if (need.required && reason.trim() === '') {
+        setErrors({ reason: 'Say why this is changing. It is kept in the history.' });
+        return;
+      }
+    }
     setErrors({});
     setSaving(true);
     if (discovery !== undefined && existing === null) {
@@ -278,7 +296,15 @@ export function CommitmentForm({
     }
   };
 
-  const dueDateChanged = existing !== null && form.dueDate !== existing.dueDate;
+  // The reason input follows the domain rule: any commercial change on an open promise needs one.
+  const pending = existing === null ? null : buildCommitmentPayload(form, currency);
+  const prompt =
+    existing !== null && pending?.ok === true
+      ? reasonPrompt(
+          existing.lifecycleState,
+          diffPatch(existing as unknown as Record<string, unknown>, pending.body),
+        )
+      : null;
   const errorCount = Object.keys(errors).length;
 
   return (
@@ -341,13 +367,16 @@ export function CommitmentForm({
           >
             <input {...text('dueDate')} type="date" />
           </Field>
-          {dueDateChanged ? (
+          <Field id="graceDays" label="Grace days" error={errors['graceDays']}>
+            <input {...text('graceDays')} inputMode="numeric" />
+          </Field>
+          {prompt?.required === true ? (
             <Field
               id="reason"
-              label="Reason for moving the date"
+              label={prompt.label}
               required
               error={errors['reason']}
-              help="Required. The original date stays in the history."
+              help={prompt.help}
             >
               <input
                 id="reason"
@@ -359,9 +388,6 @@ export function CommitmentForm({
               />
             </Field>
           ) : null}
-          <Field id="graceDays" label="Grace days" error={errors['graceDays']}>
-            <input {...text('graceDays')} inputMode="numeric" />
-          </Field>
         </div>
       </FormSection>
 
@@ -390,7 +416,12 @@ export function CommitmentForm({
             <input {...text('sourceRef')} />
           </Field>
         </div>
-        <Field id="description" label="Notes" error={errors['description']}>
+        <Field
+          id="description"
+          label={DESCRIPTION_FIELD.label}
+          help={DESCRIPTION_FIELD.help}
+          error={errors['description']}
+        >
           <textarea
             id="description"
             className="textarea"

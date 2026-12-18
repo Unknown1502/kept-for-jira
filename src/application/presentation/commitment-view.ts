@@ -501,6 +501,13 @@ function nextStep(
         action: { label: 'Link Jira work', kind: 'link-work', issueKey: null },
       };
     case 'UNKNOWN':
+      if (l.latest?.errorCode === 'INSUFFICIENT_EVIDENCE' && primaryKey !== null) {
+        // Kept read the work fine; there is just no date to forecast from.
+        return {
+          text: `Kept read ${primaryKey} but it has no date to forecast from. Add a Jira due date, or plan it into a fix version that has a release date.`,
+          action: { label: `Open ${primaryKey} context`, kind: 'open-issue', issueKey: primaryKey },
+        };
+      }
       return {
         text: `Kept can't read the linked work${primaryKey === null ? '' : ` (${primaryKey})`}. It may have been deleted, or Kept has no access to its project. Check app access or link other work.`,
         action: { label: 'Link Jira work', kind: 'link-work', issueKey: null },

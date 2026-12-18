@@ -7,7 +7,7 @@ import { parseMinorUnits } from '../shared/money';
 import type { MinorUnits } from '../shared/money';
 import { err, ok } from '../shared/result';
 import type { Result } from '../shared/result';
-import type { Commitment } from './commitment.entity';
+import type { Commitment, LifecycleState } from './commitment.entity';
 import { isOpenLifecycleState } from './commitment.entity';
 import { immutableInState, notEvaluable, reasonRequired } from './commitment.errors';
 
@@ -240,6 +240,20 @@ const COMMERCIAL_FIELDS: ReadonlySet<FieldName> = new Set([
   'customerOrgId',
 ]);
 
+/**
+ * Whether an edit needs a recorded reason: any commercial field changing on an open commitment is a
+ * renegotiation. One rule for the server and for the edit form, so the form can never hide a reason
+ * input the server then demands.
+ */
+export function changeNeedsReason(
+  state: LifecycleState,
+  changedFields: readonly string[],
+): boolean {
+  return (
+    isOpenLifecycleState(state) && changedFields.some((f) => COMMERCIAL_FIELDS.has(f as FieldName))
+  );
+}
+
 /** Changing these changes the forecast arithmetic, so the commitment must be re-evaluated. */
 const REEVALUATION_FIELDS: ReadonlySet<FieldName> = new Set(['dueDate', 'graceDays']);
 
@@ -310,7 +324,7 @@ export function applyEdit(
   const commercial = changed.some((f) => COMMERCIAL_FIELDS.has(f));
   const isOpen = isOpenLifecycleState(current.lifecycleState);
   let reason: string | null = null;
-  if (commercial && isOpen) {
+  if (changeNeedsReason(current.lifecycleState, changed)) {
     const supplied = optionalText('reason', context.reason, MAX.reason);
     if (!supplied.ok) return supplied;
     if (supplied.value === null) return err(reasonRequired('renegotiate an active commitment'));

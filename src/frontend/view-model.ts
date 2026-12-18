@@ -3,6 +3,7 @@
  * computes a forecast or checks a permission — the server does all of that. These functions only
  * turn server values into labels, and raw form text into a request payload.
  */
+import { changeNeedsReason } from '../domain/commitments/commitment.rules';
 import type {
   LedgerQuery,
   LedgerView,
@@ -281,6 +282,49 @@ export function diffPatch(
     if (original[key] !== value) patch[key] = value;
   }
   return patch;
+}
+
+/**
+ * The entity `description` is printed on the customer Proof Pack, so the form must not present it
+ * as private notes.
+ */
+export const DESCRIPTION_FIELD = {
+  label: 'Promise description',
+  help: 'Shown on the customer Proof Pack. Keep internal notes out.',
+} as const;
+
+export interface ReasonPrompt {
+  readonly required: boolean;
+  readonly label: string;
+  readonly help: string;
+}
+
+/**
+ * Whether the edit form must ask for a reason. The decision is the domain's own
+ * (`changeNeedsReason`, the same predicate `applyEdit` enforces), so the form can never offer a
+ * save the server will refuse for a missing reason.
+ */
+export function reasonPrompt(
+  lifecycleState: string,
+  patch: Readonly<Record<string, unknown>>,
+): ReasonPrompt {
+  const changed = Object.keys(patch);
+  const required = changeNeedsReason(
+    lifecycleState as Parameters<typeof changeNeedsReason>[0],
+    changed,
+  );
+  const dateOnly = changed.length === 1 && changed[0] === 'dueDate';
+  return dateOnly
+    ? {
+        required,
+        label: 'Reason for moving the date',
+        help: 'Required. The original date stays in the history.',
+      }
+    : {
+        required,
+        label: 'Reason for the change',
+        help: 'Required while the promise is active. It is recorded in the history.',
+      };
 }
 
 export function errorMessage(error: { code: string; message: string }): string {

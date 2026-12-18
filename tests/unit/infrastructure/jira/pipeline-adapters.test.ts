@@ -216,6 +216,31 @@ describe('Jira event resolver', () => {
     expect(g.calls.every((c) => c.actor === 'app')).toBe(true);
   });
 
+  it('a parentless issue has no fields object at all: that is "no parent", not a failed lookup (seen live)', async () => {
+    // Real Jira omits "fields" when the only requested field is empty: { expand, id, self, key }.
+    const g = new FakeGateway();
+    g.issues.set(
+      '10053',
+      ok({
+        expand: 'renderedFields',
+        id: '10053',
+        self: 'https://x/rest/api/3/issue/10053',
+        key: 'P-1',
+      }),
+    );
+    expect(await resolver(g).parentOf('10053')).toEqual({ ok: true, parentId: null });
+  });
+
+  it('a 2xx body that is not an object is still a failed lookup', async () => {
+    const g = new FakeGateway();
+    g.issues.set('10054', ok(null));
+    g.issues.set('10055', ok('not json'));
+    g.issues.set('10056', ok([]));
+    for (const id of ['10054', '10055', '10056']) {
+      expect(await resolver(g).parentOf(id)).toEqual({ ok: false, reason: 'FETCH_FAILED' });
+    }
+  });
+
   it.each([
     [404, 'NOT_FOUND'],
     [403, 'PERMISSION_DENIED'],

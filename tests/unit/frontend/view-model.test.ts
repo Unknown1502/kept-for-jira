@@ -1,9 +1,13 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { MIN_WAIVER_REASON } from '../../../src/application/ledger-service';
 import {
   auditLabel,
   buildCommitmentPayload,
+  DESCRIPTION_FIELD,
   describeAuditChange,
   diffPatch,
   EMPTY_FORM,
@@ -17,6 +21,7 @@ import {
   pageRange,
   parseMoneyInput,
   patchQuery,
+  reasonPrompt,
   renegotiateProblems,
   retainedNotice,
   sentenceSegments,
@@ -408,5 +413,41 @@ describe('waiver and renegotiation feedback', () => {
       date: null,
       reason: null,
     });
+  });
+});
+
+describe('the reason an edit must carry (R3)', () => {
+  it('is required for any commercial change on an active commitment, not only the date', () => {
+    for (const field of ['arr', 'title', 'customerName', 'graceDays']) {
+      const p = reasonPrompt('ACTIVE', { [field]: 'x' });
+      expect(p.required).toBe(true);
+      expect(p.label).toBe('Reason for the change');
+    }
+  });
+
+  it('keeps the date wording when only the date moves', () => {
+    expect(reasonPrompt('ACTIVE', { dueDate: '2027-04-01' })).toMatchObject({
+      required: true,
+      label: 'Reason for moving the date',
+    });
+  });
+
+  it('is not shown for a Draft, for non-commercial fields, or for an unchanged form', () => {
+    expect(reasonPrompt('DRAFT', { arr: 1 }).required).toBe(false);
+    expect(reasonPrompt('ACTIVE', { consequence: 'x', description: 'y' }).required).toBe(false);
+    expect(reasonPrompt('ACTIVE', {}).required).toBe(false);
+  });
+});
+
+describe('the promise description field (R4)', () => {
+  it('says plainly that it is shown on the customer Proof Pack, and is not called Notes', () => {
+    expect(DESCRIPTION_FIELD.label).not.toMatch(/notes/i);
+    expect(DESCRIPTION_FIELD.help).toMatch(/Proof Pack/);
+  });
+
+  it('the form takes its label from that constant, never a literal "Notes"', () => {
+    const src = readFileSync(join(__dirname, '../../../src/frontend/CommitmentForm.tsx'), 'utf8');
+    expect(src).toContain('DESCRIPTION_FIELD.label');
+    expect(src).not.toMatch(/label="Notes"/);
   });
 });

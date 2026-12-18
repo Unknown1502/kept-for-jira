@@ -4,6 +4,7 @@ import {
   createDraft,
   customerKey,
   applyEdit,
+  changeNeedsReason,
   recordEvaluationStatus,
 } from '../../../../src/domain/commitments/commitment.rules';
 import {
@@ -288,4 +289,33 @@ describe('recordEvaluationStatus: forecast output is engine-owned, never hand-ed
       expect(recordEvaluationStatus(commitmentIn(state), 'ON_TRACK').ok).toBe(false);
     },
   );
+});
+
+describe('changeNeedsReason', () => {
+  it.each(['dueDate', 'graceDays', 'arr', 'title', 'customerName', 'customerOrgId'])(
+    'an open commitment needs a reason to change %s',
+    (field) => {
+      expect(changeNeedsReason('ACTIVE', [field])).toBe(true);
+      expect(changeNeedsReason('DELIVERED_PENDING_ACCEPTANCE', [field])).toBe(true);
+    },
+  );
+
+  it('a Draft, or a change to non-commercial fields only, needs none', () => {
+    expect(changeNeedsReason('DRAFT', ['arr', 'dueDate'])).toBe(false);
+    expect(changeNeedsReason('ACTIVE', ['description', 'consequence', 'sourceRef'])).toBe(false);
+    expect(changeNeedsReason('ACTIVE', [])).toBe(false);
+  });
+
+  it('agrees with applyEdit: ARR alone on an active commitment is refused without a reason', () => {
+    const c = commitmentIn('ACTIVE');
+    const refused = applyEdit(c, { arr: 4_242_00 }, { actor: 'acct-2', now: LATER });
+    expect(refused.ok).toBe(false);
+    expect(changeNeedsReason(c.lifecycleState, ['arr'])).toBe(true);
+    const allowed = applyEdit(
+      c,
+      { arr: 4_242_00 },
+      { actor: 'acct-2', now: LATER, reason: 'Corrected after the renewal call' },
+    );
+    expect(allowed.ok).toBe(true);
+  });
 });
