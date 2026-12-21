@@ -1,6 +1,10 @@
 import { PersistenceError } from '../../application/errors';
+import { DispatchTicket } from '../../application/dispatch-ticket';
+import { ACCEPTANCE_STATE_LIST } from '../../application/ports';
 import type {
   Acceptance,
+  AcceptanceClaim,
+  AcceptanceClaimResult,
   AcceptanceRepository,
   AcceptanceState,
   AuditRepository,
@@ -38,13 +42,7 @@ import type {
 } from '../../application/ports';
 
 const LINK_ROLES: readonly LinkRole[] = ['PRIMARY', 'SUPPORTING'];
-const ACCEPTANCE_STATES: readonly AcceptanceState[] = [
-  'PENDING_REQUEST',
-  'REQUESTED',
-  'CONFIRMED',
-  'GAP_REPORTED',
-  'REQUEST_FAILED',
-];
+const ACCEPTANCE_STATES: readonly AcceptanceState[] = ACCEPTANCE_STATE_LIST;
 const ID_CHUNK = 100;
 
 function chunks<T>(items: readonly T[], size: number): T[][] {
@@ -597,6 +595,9 @@ export class SqlPropertySyncQueue implements PropertySyncQueue {
 // Acceptance
 // ---------------------------------------------------------------------------------------------
 
+/** The unique index v018 puts on `request_marker`; the name Forge reports when it refuses a marker. */
+const ACCEPTANCE_MARKER_INDEX = 'uq_acceptance_marker';
+
 const ACCEPTANCE_COLUMNS = `id, commitment_id, delivery_cycle, jsm_request_key, jsm_request_id,
   customer_account_id, state, decided_by, decided_at, note, last_error_code, created_at, updated_at`;
 
@@ -689,6 +690,271 @@ export class SqlAcceptanceRepository implements AcceptanceRepository {
     if (result.affectedRows > 0) return 'OK';
     const rows = await this.db.query('SELECT state FROM acceptance WHERE id = ?', [next.id]);
     return rows[0] === undefined ? 'NOT_FOUND' : 'CONFLICT';
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // ADR 0023: the claim path. Each method is ONE conditional UPDATE (Forge SQL has no
+  // transactions). The new columns appear only here, never in ACCEPTANCE_COLUMNS, so every other
+  // read works on a schema that has not finished migrating. A statement that fails for a missing
+  // column changes nothing, and the create needs a successful fence, so nothing can be sent.
+  // None of these predicates names the gap-hold state (invariant I4; a test scans this class).
+  // -------------------------------------------------------------------------------------------
+
+  async readClaim(id: string): Promise<AcceptanceClaim | null> {
+    const rows = await this.db.query(
+      `SELECT claim_token, claim_expires_at, attempt_count, request_marker
+         FROM acceptance WHERE id = ?`,
+      [id],
+    );
+    if (rows[0] === undefined) return null;
+    const r = new RowReader('acceptance', rows[0]);
+    return {
+      claimToken: r.stringOrNull('claim_token', 36),
+      claimExpiresAt: r.instantOrNull('claim_expires_at'),
+      attemptCount: r.int('attempt_count'),
+      requestMarker: r.stringOrNull('request_marker', 12),
+    };
+  }
+
+  async claim(input: {
+    readonly id: string;
+    readonly token: string;
+    readonly marker: string;
+    readonly at: IsoInstant;
+    readonly leaseUntil: IsoInstant;
+  }): Promise<AcceptanceClaimResult> {
+    try {
+      const result = await this.db.execute(
+        `UPDATE acceptance
+            SET state = 'REQUESTING', claim_token = ?, claim_expires_at = ?, request_marker = ?,
+                updated_at = ?
+          WHERE id = ? AND state IN ('PENDING_REQUEST', 'REQUEST_FAILED')`,
+        [
+          input.token,
+          instantToSql(input.leaseUntil),
+          input.marker,
+          instantToSql(input.at),
+          input.id,
+        ],
+      );
+      return result.affectedRows > 0 ? 'CLAIMED' : 'LOST';
+    } catch (error) {
+      if (!(error instanceof PersistenceError) || error.code !== 'DUPLICATE') throw error;
+      if (await this.refusedByMarkerIndex(error, input)) return 'MARKER_TAKEN';
+      throw error;
+    }
+  }
+
+  /**
+   * A duplicate key on the claim UPDATE is a marker collision only if the MARKER index refused it.
+   * Forge names the failed key, which decides. When the error names none, the database is asked
+   * whether ANOTHER row holds the marker. A different named key, or no holder, is not a collision:
+   * the error propagates, the claim fails and nothing is sent. A failing lookup propagates too.
+   */
+  private async refusedByMarkerIndex(
+    error: PersistenceError,
+    input: { readonly id: string; readonly marker: string },
+  ): Promise<boolean> {
+    const constraint = error.context['constraint'];
+    if (constraint === ACCEPTANCE_MARKER_INDEX) return true;
+    if (typeof constraint === 'string') return false;
+    const holders = await this.db.query(
+      'SELECT id FROM acceptance WHERE request_marker = ? AND id <> ? LIMIT 1',
+      [input.marker, input.id],
+    );
+    return holders.length > 0;
+  }
+
+  async fence(input: {
+    readonly id: string;
+    readonly token: string;
+    readonly at: IsoInstant;
+    readonly leaseUntil: IsoInstant;
+  }): Promise<DispatchTicket | null> {
+    const result = await this.db.execute(
+      `UPDATE acceptance
+          SET state = 'REQUEST_DISPATCHED', claim_expires_at = ?, attempt_count = attempt_count + 1,
+              updated_at = ?
+        WHERE id = ? AND state = 'REQUESTING' AND claim_token = ? AND claim_expires_at > ?`,
+      [
+        instantToSql(input.leaseUntil),
+        instantToSql(input.at),
+        input.id,
+        input.token,
+        instantToSql(input.at),
+      ],
+    );
+    if (result.affectedRows === 0) return null;
+    // Only the token holder can change these two values now, so the read is exact.
+    const claim = await this.readClaim(input.id);
+    if (claim?.requestMarker == null || claim.claimToken !== input.token) {
+      throw new PersistenceError('CORRUPT_ROW', 'The dispatched acceptance has no marker.');
+    }
+    return new DispatchTicket(input.id, input.token, claim.requestMarker, claim.attemptCount);
+  }
+
+  async recordCreated(input: {
+    readonly id: string;
+    readonly token: string;
+    readonly request: {
+      readonly requestKey: string;
+      readonly requestId: string;
+      readonly reporterAccountId: string;
+    };
+    readonly at: IsoInstant;
+  }): Promise<boolean> {
+    try {
+      const result = await this.db.execute(
+        `UPDATE acceptance
+            SET state = 'REQUESTED', jsm_request_key = ?, jsm_request_id = ?, customer_account_id = ?,
+                claim_token = NULL, claim_expires_at = NULL, last_error_code = NULL, updated_at = ?
+          WHERE id = ? AND claim_token = ? AND state IN ('REQUEST_DISPATCHED', 'REQUEST_OUTCOME_UNKNOWN')`,
+        [
+          input.request.requestKey,
+          input.request.requestId,
+          input.request.reporterAccountId,
+          instantToSql(input.at),
+          input.id,
+          input.token,
+        ],
+      );
+      return result.affectedRows > 0;
+    } catch (error) {
+      // The request key is already linked to another row: nothing was recorded here.
+      if (error instanceof PersistenceError && error.code === 'DUPLICATE') return false;
+      throw error;
+    }
+  }
+
+  async recordPreflightFailed(input: {
+    readonly id: string;
+    readonly token: string;
+    readonly code: string;
+    readonly at: IsoInstant;
+  }): Promise<boolean> {
+    const result = await this.db.execute(
+      `UPDATE acceptance
+          SET state = 'REQUEST_FAILED', last_error_code = ?, claim_token = NULL,
+              claim_expires_at = NULL, updated_at = ?
+        WHERE id = ? AND claim_token = ? AND state = 'REQUESTING'`,
+      [input.code.slice(0, 64), instantToSql(input.at), input.id, input.token],
+    );
+    return result.affectedRows > 0;
+  }
+
+  async recordRefused(input: {
+    readonly id: string;
+    readonly token: string;
+    readonly code: string;
+    readonly at: IsoInstant;
+  }): Promise<boolean> {
+    const result = await this.db.execute(
+      `UPDATE acceptance
+          SET state = 'REQUEST_REFUSED', last_error_code = ?, claim_token = NULL,
+              claim_expires_at = NULL, updated_at = ?
+        WHERE id = ? AND claim_token = ? AND state = 'REQUEST_DISPATCHED'`,
+      [input.code.slice(0, 64), instantToSql(input.at), input.id, input.token],
+    );
+    return result.affectedRows > 0;
+  }
+
+  async recordUnknown(input: {
+    readonly id: string;
+    readonly token: string;
+    readonly code: string;
+    readonly at: IsoInstant;
+  }): Promise<boolean> {
+    const result = await this.db.execute(
+      `UPDATE acceptance
+          SET state = 'REQUEST_OUTCOME_UNKNOWN', last_error_code = ?, claim_expires_at = NULL,
+              updated_at = ?
+        WHERE id = ? AND claim_token = ? AND state = 'REQUEST_DISPATCHED'`,
+      [input.code.slice(0, 64), instantToSql(input.at), input.id, input.token],
+    );
+    return result.affectedRows > 0;
+  }
+
+  async expireDispatched(input: {
+    readonly id: string;
+    readonly tokenRead: string;
+    readonly at: IsoInstant;
+  }): Promise<boolean> {
+    const result = await this.db.execute(
+      `UPDATE acceptance
+          SET state = 'REQUEST_OUTCOME_UNKNOWN', last_error_code = 'LEASE_EXPIRED',
+              claim_expires_at = NULL, updated_at = ?
+        WHERE id = ? AND claim_token = ? AND state = 'REQUEST_DISPATCHED' AND claim_expires_at <= ?`,
+      [instantToSql(input.at), input.id, input.tokenRead, instantToSql(input.at)],
+    );
+    return result.affectedRows > 0;
+  }
+
+  async expireRequesting(input: {
+    readonly id: string;
+    readonly tokenRead: string;
+    readonly at: IsoInstant;
+  }): Promise<boolean> {
+    const result = await this.db.execute(
+      `UPDATE acceptance
+          SET state = 'PENDING_REQUEST', claim_token = NULL, claim_expires_at = NULL, updated_at = ?
+        WHERE id = ? AND state = 'REQUESTING' AND claim_token = ? AND claim_expires_at <= ?`,
+      [instantToSql(input.at), input.id, input.tokenRead, instantToSql(input.at)],
+    );
+    return result.affectedRows > 0;
+  }
+
+  async raiseNew(input: {
+    readonly id: string;
+    readonly markerRead: string;
+    readonly at: IsoInstant;
+  }): Promise<boolean> {
+    const result = await this.db.execute(
+      `UPDATE acceptance
+          SET state = 'PENDING_REQUEST', claim_token = NULL, claim_expires_at = NULL,
+              last_error_code = NULL, updated_at = ?
+        WHERE id = ? AND state = 'REQUEST_OUTCOME_UNKNOWN' AND request_marker = ?`,
+      [instantToSql(input.at), input.id, input.markerRead],
+    );
+    return result.affectedRows > 0;
+  }
+
+  async retryRefused(input: {
+    readonly id: string;
+    readonly markerRead: string;
+    readonly at: IsoInstant;
+  }): Promise<boolean> {
+    const result = await this.db.execute(
+      `UPDATE acceptance
+          SET state = 'PENDING_REQUEST', last_error_code = NULL, updated_at = ?
+        WHERE id = ? AND state = 'REQUEST_REFUSED' AND request_marker = ?`,
+      [instantToSql(input.at), input.id, input.markerRead],
+    );
+    return result.affectedRows > 0;
+  }
+
+  async takeReconcileGate(input: {
+    readonly id: string;
+    readonly at: IsoInstant;
+    readonly until: IsoInstant;
+  }): Promise<boolean> {
+    const result = await this.db.execute(
+      `UPDATE acceptance SET claim_expires_at = ?
+        WHERE id = ? AND state = 'REQUEST_OUTCOME_UNKNOWN'
+          AND (claim_expires_at IS NULL OR claim_expires_at <= ?)`,
+      [instantToSql(input.until), input.id, instantToSql(input.at)],
+    );
+    return result.affectedRows > 0;
+  }
+
+  async listReconcilable(at: IsoInstant, limit: number): Promise<readonly Acceptance[]> {
+    const rows = await this.db.query(
+      `SELECT ${ACCEPTANCE_COLUMNS} FROM acceptance
+        WHERE (state IN ('REQUESTING', 'REQUEST_DISPATCHED') AND claim_expires_at <= ?)
+           OR (state = 'REQUEST_OUTCOME_UNKNOWN' AND (claim_expires_at IS NULL OR claim_expires_at <= ?))
+        ORDER BY updated_at ASC LIMIT ${String(Math.min(Math.max(Math.trunc(limit), 1), 100))}`,
+      [instantToSql(at), instantToSql(at)],
+    );
+    return rows.map(rowToAcceptance);
   }
 }
 

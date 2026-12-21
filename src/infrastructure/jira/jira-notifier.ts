@@ -8,7 +8,6 @@ const PAGE = 100;
 
 const HEADLINE: Readonly<Record<OwnerNotification['kind'], string>> = {
   WORSENED: 'a customer commitment needs attention',
-  UNVERIFIED: 'a customer commitment can no longer be verified',
   RECOVERED: 'a customer commitment is back on track',
 };
 

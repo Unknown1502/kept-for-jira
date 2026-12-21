@@ -68,4 +68,18 @@ describe('SqlAutomationActivity', () => {
     expect(a.acceptances.confirmed).toBe(1);
     expect(a.acceptances.lastDecisionAt).toBe('2026-12-16T10:00:00.000Z');
   });
+
+  it('reads a held acceptance (gap hold, ADR 0022) without failing and without counting it as a decision', async () => {
+    const h = createSqliteHarness();
+    const cid = '33333333-3333-4333-8333-333333333333';
+    h.raw(
+      `INSERT INTO acceptance (id, commitment_id, delivery_cycle, state, decided_at, created_at, updated_at)
+       VALUES (?, ?, 1, 'GAP_REPORTED', '2026-12-16 10:00:00.000', '2026-12-16 09:00:00.000', '2026-12-16 10:00:00.000'),
+              (?, ?, 2, 'AWAITING_REDELIVERY', NULL, '2026-12-16 10:00:01.000', '2026-12-16 10:00:01.000')`,
+      ['44444444-4444-4444-8444-444444444444', cid, '55555555-5555-4555-8555-555555555555', cid],
+    );
+    const a = await new SqlAutomationActivity(h.executor).read();
+    expect(a.acceptances).toMatchObject({ gapReported: 1, pending: 0, requested: 0 });
+    expect(a.acceptances.lastDecisionAt).toBe('2026-12-16T10:00:00.000Z');
+  });
 });

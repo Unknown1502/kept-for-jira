@@ -5,6 +5,8 @@ import { getAcceptanceSetup, listRequestTypes, listServiceDesks } from './accept
 import { getAutomationStatus } from './automation-status';
 import { getSetupStatus } from './setup-status';
 import { getAuditHistory } from './audit-history';
+import { markReadyForReacceptance } from './gap-hold';
+import { resolveUnknownAcceptance, retryRefusedAcceptance } from './acceptance-reconcile';
 import { getEvidenceQuality } from './evidence-quality';
 import { getForecastDrift } from './forecast-drift';
 import { exportLedgerCsv } from './ledger-export';
@@ -153,6 +155,14 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
   waiveCommitment: withIdAndVersion((deps, caller, id, v, p) =>
     waiveCommitment(deps, caller, id, v, p['reason']),
   ),
+  // After a customer's gap report: an Editor says the gap is fixed so Kept may ask again (ADR 0022).
+  markReadyForReacceptance: withId((deps, caller, id, p) =>
+    markReadyForReacceptance(deps, caller, id, p['reason']),
+  ),
+  // JSM request recovery (ADR 0023, Editors only): link an unknown request, raise a new one, retry a refusal.
+  // None of them sends a create: the next recompute does, through the normal claim and fence.
+  resolveUnknownAcceptance: (deps, caller, p) => resolveUnknownAcceptance(deps, caller, p),
+  retryRefusedAcceptance: (deps, caller, p) => retryRefusedAcceptance(deps, caller, p),
   renegotiateCommitment: withIdAndVersion((deps, caller, id, v, p) =>
     renegotiateCommitment(deps, caller, id, v, {
       newDueDate: p['newDueDate'],

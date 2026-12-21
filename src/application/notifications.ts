@@ -41,14 +41,14 @@ export function buildNotification(
   links: readonly CommitmentLink[],
   key: NotificationKey,
 ): OwnerNotification | null {
-  const reason = outcome.evaluation.unknownReason;
-  const kind = notificationKind(outcome.previousStatus, outcome.newStatus, reason);
+  const kind = notificationKind(outcome.previousStatus, outcome.newStatus);
   if (kind === null) return null;
   return {
     notificationKey: notificationMarker(key),
     kind,
     customerName: commitment.customerName,
-    reference: commitmentReference(commitment.id),
+    // The handle people see in the ledger (C-101). The K- fallback is only for rows without one.
+    reference: commitmentReference(commitment.id, commitment.reference),
     commitmentId: commitment.id,
     ownerAccountId: commitment.ownerAccountId,
     issueKey: targetIssueKey(links),
@@ -83,7 +83,9 @@ export function parseNotification(json: string): OwnerNotification | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const o = raw as Record<string, unknown>;
   const str = (k: string): string | null => (typeof o[k] === 'string' ? o[k] : null);
-  const kinds = ['WORSENED', 'UNVERIFIED', 'RECOVERED'] as const;
+  // A stored 'UNVERIFIED' (an Unknown notification queued before ADR 0021) is rejected here, so
+  // the repair abandons it instead of posting a comment the policy no longer allows.
+  const kinds = ['WORSENED', 'RECOVERED'] as const;
   const kind = kinds.find((k) => k === o['kind']);
   const from = STATUSES.find((s) => s === o['fromStatus']);
   const to = STATUSES.find((s) => s === o['toStatus']);

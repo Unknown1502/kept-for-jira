@@ -14,7 +14,8 @@ async function toResponse(raw: RawResponse): Promise<JiraResponse> {
   const seconds = header === null ? NaN : Number(header);
   const retryAfterSeconds = Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
   let body: unknown = null;
-  if (raw.status >= 200 && raw.status < 300 && raw.status !== 204) {
+  // Error bodies are read too (callers classify them into closed reasons, never log them).
+  if (raw.status !== 204) {
     try {
       body = await raw.json();
     } catch {
@@ -71,19 +72,6 @@ export function createForgeJsmGateway(): JsmGateway {
             requestFieldValues: { summary: body.summary, description: body.description },
             raiseOnBehalfOf: body.raiseOnBehalfOf,
           }),
-        }),
-      );
-    },
-    async findRequests(serviceDeskId, searchTerm, limit) {
-      const query = new URLSearchParams({
-        serviceDeskId,
-        searchTerm,
-        requestOwnership: 'ALL_REQUESTS',
-        limit: String(Math.min(Math.max(Math.trunc(limit), 1), 50)),
-      });
-      return toResponse(
-        await asApp().requestJira(route`/rest/servicedeskapi/request?${query}`, {
-          headers: { Accept: 'application/json' },
         }),
       );
     },

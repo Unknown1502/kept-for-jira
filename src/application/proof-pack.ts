@@ -9,6 +9,7 @@ import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
 import { getDisplaySettings } from './display-settings';
 import { getForecastDrift } from './forecast-drift';
+import { readGapHold } from './gap-hold';
 import type { ForecastDriftView } from './forecast-drift';
 import type { Caller, CommitmentLink, Deps } from './ports';
 import { ACCEPTANCE } from './presentation/commitment-view';
@@ -415,7 +416,15 @@ export async function getProofPack(
       commitment.id,
       commitment.deliveryCycle,
     );
-    if (row !== null) {
+    const hold = await readGapHold(deps, commitment);
+    if (hold !== null) {
+      // The customer reported a gap and Kept waits for the work to be delivered again (ADR 0022).
+      acceptance = {
+        label: 'Gap reported',
+        decidedOn: dayOf(hold.gapReportedAt, tz),
+        note: 'The customer reported a gap. The promise is not fulfilled and stays open until the work is delivered again.',
+      };
+    } else if (row !== null) {
       const label = ACCEPTANCE[row.state] ?? 'Not requested';
       const decided = row.state === 'CONFIRMED' || row.state === 'GAP_REPORTED';
       acceptance = {

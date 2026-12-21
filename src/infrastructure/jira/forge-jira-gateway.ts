@@ -90,7 +90,12 @@ export function createForgeJiraGateway(): JiraGateway {
         await asApp().requestJira(route`/rest/api/3/issue/${issueIdOrKey}/comment`, {
           method: 'POST',
           headers: JSON_HEADERS,
-          body: JSON.stringify({ body }),
+          // Internal on a Jira Service Management request, so a portal customer never sees it. The
+          // property has no effect on other projects.
+          body: JSON.stringify({
+            body,
+            properties: [{ key: 'sd.public.comment', value: { internal: true } }],
+          }),
         }),
       );
     },

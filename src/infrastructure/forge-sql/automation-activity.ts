@@ -125,7 +125,15 @@ export class SqlAutomationActivity implements AutomationActivityReader {
          FROM acceptance GROUP BY state`,
       [],
     );
-    const counts = { pending: 0, requested: 0, confirmed: 0, gapReported: 0, requestFailed: 0 };
+    const counts = {
+      pending: 0,
+      requested: 0,
+      confirmed: 0,
+      gapReported: 0,
+      requestFailed: 0,
+      needsEditor: 0,
+      inFlight: 0,
+    };
     let lastDecisionAt: AcceptanceActivity['lastDecisionAt'] = null;
     for (const row of rows) {
       const r = new RowReader('acceptance', row);
@@ -135,12 +143,24 @@ export class SqlAutomationActivity implements AutomationActivityReader {
         'CONFIRMED',
         'GAP_REPORTED',
         'REQUEST_FAILED',
+        'AWAITING_REDELIVERY',
+        'REQUESTING',
+        'REQUEST_DISPATCHED',
+        'REQUEST_OUTCOME_UNKNOWN',
+        'REQUEST_REFUSED',
       ] as const);
       const n = r.int('n');
       if (state === 'PENDING_REQUEST') counts.pending += n;
       else if (state === 'REQUESTED') counts.requested += n;
       else if (state === 'REQUEST_FAILED') counts.requestFailed += n;
-      else {
+      // ADR 0023: a claimed or dispatched request is in flight; an unknown or refused one needs an Editor.
+      else if (state === 'REQUESTING' || state === 'REQUEST_DISPATCHED') counts.inFlight += n;
+      else if (state === 'REQUEST_OUTCOME_UNKNOWN' || state === 'REQUEST_REFUSED') {
+        counts.needsEditor += n;
+      } else if (state === 'AWAITING_REDELIVERY') {
+        // A held cycle (ADR 0022) is not a request and not a decision: the gap report that caused it
+        // is already counted as GAP_REPORTED on the previous cycle.
+      } else {
         if (state === 'CONFIRMED') counts.confirmed += n;
         else counts.gapReported += n;
         const at = r.instantOrNull('last_decided');

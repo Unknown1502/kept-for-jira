@@ -144,7 +144,7 @@ describe('customer acceptance: the only road to FULFILLED', () => {
     expect(world.queued.map((q) => q.reason)).toContain('gap_reported');
   });
 
-  it('after a gap, the next delivery gets a NEW request for the new cycle (one per cycle)', async () => {
+  it('after a gap the SAME Jira Done asks nothing new (ADR 0022); the old request can no longer be decided', async () => {
     const { world, commitment, requestKey } = await delivered();
     await decideAcceptance(world.deps, CUSTOMER, requestKey, 'REPORT_GAP', 'missing');
     world.clock.set('2026-12-12', '12:30:00');
@@ -153,9 +153,18 @@ describe('customer acceptance: the only road to FULFILLED', () => {
       trigger: 't',
       correlationId: 'c',
     });
-    expect(world.acceptances.size).toBe(2);
-    expect([...world.acceptances.values()].map((a) => a.deliveryCycle).sort()).toEqual([1, 2]);
-    // the old request can no longer be decided
+    // One request in total. Cycle 2 holds a row that waits for the work to be delivered again; the
+    // full redelivery flow is in gap-hold.test.ts.
+    expect(world.gatewayCalls).toHaveLength(1);
+    expect(
+      [...world.acceptances.values()]
+        .sort((x, y) => x.deliveryCycle - y.deliveryCycle)
+        .map((a) => [a.deliveryCycle, a.state]),
+    ).toEqual([
+      [1, 'GAP_REPORTED'],
+      [2, 'AWAITING_REDELIVERY'],
+    ]);
+    expect(state(world, commitment.id)).toBe('ACTIVE');
     const stale = await decideAcceptance(world.deps, CUSTOMER, requestKey, 'CONFIRM', null);
     expect(stale.ok).toBe(false);
   });

@@ -318,16 +318,17 @@ describe('delivery detection and JSM acceptance request', () => {
     expect(world.gatewayCalls).toHaveLength(1);
   });
 
-  it('a failed JSM request is recorded, audited and retried on the next recompute without duplicates', async () => {
+  it('a request that provably never left (setup incomplete) is recorded, audited and retried once fixed, without duplicates', async () => {
     const { world, commitment } = await activeLinkedCommitment();
     world.behaviour.facts = () => deliveredFacts(world);
-    world.behaviour.gatewayFails = true;
+    world.behaviour.preflightMissing = 'SERVICE_DESK';
     const failed = await recomputeCommitment(world.deps, req(commitment.id));
     expect(failed.ok).toBe(false);
     expect([...world.acceptances.values()][0]?.state).toBe('REQUEST_FAILED');
     expect(world.audit.some((a) => a.type === 'ACCEPTANCE_REQUEST_FAILED')).toBe(true);
+    expect(world.gatewayCalls).toHaveLength(0);
 
-    world.behaviour.gatewayFails = false;
+    world.behaviour.preflightMissing = null;
     world.clock.set('2026-12-12', '12:05:00');
     const ok = await recomputeCommitment(world.deps, req(commitment.id));
     expect(ok.ok).toBe(true);
@@ -336,12 +337,34 @@ describe('delivery detection and JSM acceptance request', () => {
     expect(world.gatewayCalls).toHaveLength(1);
   });
 
-  it('delivery that is reopened before any request is revoked back to ACTIVE', async () => {
+  // ADR 0023 / D7: this used to be a blind retry (REQUEST_FAILED, then another create on the next
+  // recompute). An ambiguous failure may have created the request, so it is now never sent again.
+  it('an ambiguous failure after the send is UNKNOWN and is never blindly re-sent by a later recompute', async () => {
     const { world, commitment } = await activeLinkedCommitment();
     world.behaviour.facts = () => deliveredFacts(world);
     world.behaviour.gatewayFails = true;
-    await recomputeCommitment(world.deps, req(commitment.id));
+    const first = await recomputeCommitment(world.deps, req(commitment.id));
+    expect(first.ok).toBe(true);
+    expect([...world.acceptances.values()][0]?.state).toBe('REQUEST_OUTCOME_UNKNOWN');
+    expect(world.audit.some((a) => a.type === 'ACCEPTANCE_OUTCOME_UNKNOWN')).toBe(true);
+
     world.behaviour.gatewayFails = false;
+    for (const time of ['12:05:00', '12:10:00', '12:20:00']) {
+      world.clock.set('2026-12-12', time);
+      await recomputeCommitment(world.deps, req(commitment.id));
+    }
+    expect(world.acceptances.size).toBe(1);
+    expect(world.gatewayCalls).toHaveLength(1);
+    expect([...world.acceptances.values()][0]?.state).toBe('REQUEST_OUTCOME_UNKNOWN');
+  });
+
+  it('delivery that is reopened before any request left is revoked back to ACTIVE', async () => {
+    const { world, commitment } = await activeLinkedCommitment();
+    world.behaviour.facts = () => deliveredFacts(world);
+    world.behaviour.preflightMissing = 'SERVICE_DESK';
+    await recomputeCommitment(world.deps, req(commitment.id));
+    expect([...world.acceptances.values()][0]?.state).toBe('REQUEST_FAILED');
+    world.behaviour.preflightMissing = null;
     world.behaviour.facts = () => onTrackFacts(world);
     world.clock.set('2026-12-12', '12:06:00');
     await run(world, commitment.id);

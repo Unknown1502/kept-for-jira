@@ -9,6 +9,10 @@ export interface PreviewProblem {
   readonly field: 'project' | 'version' | 'date' | null;
 }
 
+/** Release impact is editor-only; a Viewer who opens it is told so, and what to do about it. */
+export const RELEASE_IMPACT_DENIED_HINT =
+  'Release impact is for Commitment Editors, because it previews changes to every promise on a release. Ask a Commitment Editor to run it, or ask your Jira administrator to add you to the editor group.';
+
 export function previewProblems(
   projectKey: string,
   versionId: string,

@@ -46,6 +46,12 @@ export interface AvailableIssueFact {
   readonly statusName?: string | null;
   /** Resolution date as a calendar day in the installation time zone. */
   readonly resolutionDate: DateOnly | null;
+  /**
+   * Exact moment Jira recorded the resolution. Used only to tell a delivery that happened after a
+   * customer's gap report from the one they rejected (ADR 0022). Not part of the evaluation inputs
+   * hash. Absent or null means Jira did not say, and nothing is guessed from the day.
+   */
+  readonly resolvedAt?: IsoInstant | null;
   readonly dueDate: DateOnly | null;
   readonly fixVersions: readonly FixVersionFact[];
   /** Exact number of open child issues (from a count, not from the possibly truncated list). */

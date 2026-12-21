@@ -9,10 +9,16 @@ import type { Commitment } from '../../src/domain/commitments/commitment.entity'
 import type { DeliveryFacts, EvaluationStatus } from '../../src/domain/forecast/forecast.types';
 import type { IssueEvidence } from '../../src/domain/forecast/evidence-quality';
 import type { DateOnly, IsoInstant } from '../../src/domain/shared/dates';
+import { DispatchTicket } from '../../src/application/dispatch-ticket';
+import type { NotConfigured } from '../../src/application/acceptance-config';
+import { summarySuffix } from '../../src/domain/commitments/acceptance-marker';
 import type {
   ReleaseVersion,
   Acceptance,
+  AcceptanceClaim,
   AcceptanceState,
+  CreateOutcome,
+  RequestCandidate,
   CasResult,
   ClaimResult,
   CommitmentFilter,
@@ -53,8 +59,33 @@ export function makeClock(day = '2026-12-12', time = '12:00:00'): TestClock {
   return clock;
 }
 
+/** A request as the fake JSM holds it (what a create made, whether or not Kept recorded it). */
+export interface FakeJsmIssue {
+  key: string;
+  id: string;
+  summary: string;
+  reporter: string;
+  creatorIsApp: boolean;
+  createdAt: IsoInstant;
+}
+
+/** What one create call does in the fake JSM. `HANG_*` never returns: the process "died" there. */
+export type DispatchBehaviour =
+  | { kind: 'CREATE' }
+  | { kind: 'REFUSE'; status: number }
+  | { kind: 'UNKNOWN_NOT_CREATED'; code?: string }
+  | { kind: 'CREATE_THEN_UNKNOWN'; code?: string }
+  | { kind: 'CREATE_THEN_HANG' }
+  | { kind: 'HANG_BEFORE_SEND' }
+  | { kind: 'HOLD'; release: Promise<void> };
+
 export interface FakeWorld {
   deps: Deps;
+  /** Claim columns by acceptance id (v014 to v017). */
+  claims: Map<string, { -readonly [K in keyof AcceptanceClaim]: AcceptanceClaim[K] }>;
+  /** Every request the fake JSM holds. */
+  jsmIssues: FakeJsmIssue[];
+  lookupCalls: { marker: string; deliveryCycle: number }[];
   clock: TestClock;
   editors: Set<string>;
   admins: Set<string>;
@@ -90,7 +121,7 @@ export interface FakeWorld {
   sentNotifications: OwnerNotification[];
   properties: Map<string, KeptIssueProperty | null>;
   queued: { id: string; reason: string }[];
-  gatewayCalls: { commitmentId: string; deliveryCycle: number }[];
+  gatewayCalls: { commitmentId: string; deliveryCycle: number; marker?: string }[];
   logs: { level: string; event: string; fields: Record<string, unknown> }[];
   discoveryCalls: { who: string; jql: string; extraFields: string[]; limit: number }[];
   /** Mutable knobs the tests flip to simulate platform behaviour. */
@@ -113,6 +144,29 @@ export interface FakeWorld {
     notifierReason: 'NOT_CONNECTED' | 'INVALID_OWNER' | 'NO_TARGET' | null;
     notifierNotConnected: boolean;
     gatewayFails: boolean;
+    /** Settings the preflight reports as missing (no JSM call is made). */
+    preflightMissing: NotConfigured | null;
+    /** Called before every create; defaults to creating the request. */
+    dispatch: (call: { commitmentId: string; deliveryCycle: number }) => DispatchBehaviour;
+    /** The preflight never returns (the worker died between claim and fence). */
+    preflightHangs: boolean;
+    /** The preflight waits for this before answering (a stalled worker that resumes later). */
+    preflightHold: Promise<void> | null;
+    /**
+     * Awaited before every claim-path repository call, to interleave workers (or, by never resolving,
+     * to kill the calling worker at exactly that point).
+     */
+    jitter: (() => Promise<void>) | null;
+    lookupFails: boolean;
+    /** The next N lookups return nothing although the request exists (index lag). */
+    lookupBlind: number;
+    /** Extra candidates every lookup returns (near-miss fixtures). */
+    lookupExtra: RequestCandidate[];
+    /** The next recordCreated fails with a SQL error (the request exists, the write did not land). */
+    recordCreatedFails: number;
+    schemaReady: boolean;
+    /** Markers handed out before the counter takes over (collision tests). */
+    markerQueue: string[];
     propertyWriteFails: boolean;
     evaluationAppendFails: boolean;
     queueFails: boolean;
@@ -138,7 +192,11 @@ function nk(k: NotificationKey): string {
 export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}): FakeWorld {
   const clock = options.clock ?? makeClock();
   let idCounter = 0;
+  let markerCounter = 0;
   const world = {
+    claims: new Map(),
+    jsmIssues: [] as FakeJsmIssue[],
+    lookupCalls: [] as { marker: string; deliveryCycle: number }[],
     clock,
     editors: new Set<string>(['acct-editor-1']),
     admins: new Set<string>(['acct-admin-1']),
@@ -158,7 +216,7 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
     sentNotifications: [] as OwnerNotification[],
     properties: new Map<string, KeptIssueProperty | null>(),
     queued: [] as { id: string; reason: string }[],
-    gatewayCalls: [] as { commitmentId: string; deliveryCycle: number }[],
+    gatewayCalls: [] as { commitmentId: string; deliveryCycle: number; marker?: string }[],
     logs: [] as { level: string; event: string; fields: Record<string, unknown> }[],
     discoveryCalls: [] as { who: string; jql: string; extraFields: string[]; limit: number }[],
     behaviour: {
@@ -176,6 +234,17 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
       notifierReason: null,
       notifierNotConnected: false,
       gatewayFails: false,
+      preflightMissing: null,
+      dispatch: () => ({ kind: 'CREATE' }),
+      preflightHangs: false,
+      preflightHold: null,
+      jitter: null,
+      lookupFails: false,
+      lookupBlind: 0,
+      lookupExtra: [],
+      recordCreatedFails: 0,
+      schemaReady: true,
+      markerQueue: [],
       propertyWriteFails: false,
       evaluationAppendFails: false,
       queueFails: false,
@@ -594,6 +663,8 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
             confirmed: by('CONFIRMED'),
             gapReported: by('GAP_REPORTED'),
             requestFailed: by('REQUEST_FAILED'),
+            needsEditor: by('REQUEST_OUTCOME_UNKNOWN') + by('REQUEST_REFUSED'),
+            inFlight: by('REQUESTING') + by('REQUEST_DISPATCHED'),
             lastDecisionAt: null,
           },
         });
@@ -624,6 +695,209 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
         world.acceptances.set(next.id, next);
         return Promise.resolve('OK');
       },
+      // The claim path mirrors the SQL of ledger-repositories.ts statement by statement: each body
+      // is synchronous, so each is atomic exactly as one conditional UPDATE is.
+      readClaim: (id) => {
+        const c = world.claims.get(id);
+        return Promise.resolve(
+          world.acceptances.has(id)
+            ? { claimToken: null, claimExpiresAt: null, attemptCount: 0, requestMarker: null, ...c }
+            : null,
+        );
+      },
+      claim: (i) => {
+        const a = world.acceptances.get(i.id);
+        if (a === undefined || (a.state !== 'PENDING_REQUEST' && a.state !== 'REQUEST_FAILED'))
+          return Promise.resolve('LOST');
+        for (const [other, c] of world.claims)
+          if (other !== i.id && c.requestMarker === i.marker)
+            return Promise.resolve('MARKER_TAKEN');
+        world.acceptances.set(i.id, { ...a, state: 'REQUESTING', updatedAt: i.at });
+        world.claims.set(i.id, {
+          claimToken: i.token,
+          claimExpiresAt: i.leaseUntil,
+          attemptCount: world.claims.get(i.id)?.attemptCount ?? 0,
+          requestMarker: i.marker,
+        });
+        return Promise.resolve('CLAIMED');
+      },
+      fence: (i) => {
+        const a = world.acceptances.get(i.id);
+        const c = world.claims.get(i.id);
+        if (
+          a?.state !== 'REQUESTING' ||
+          c?.claimToken !== i.token ||
+          c.claimExpiresAt === null ||
+          !(c.claimExpiresAt > i.at)
+        )
+          return Promise.resolve(null);
+        world.acceptances.set(i.id, { ...a, state: 'REQUEST_DISPATCHED', updatedAt: i.at });
+        c.claimExpiresAt = i.leaseUntil;
+        c.attemptCount += 1;
+        return Promise.resolve(
+          new DispatchTicket(i.id, i.token, c.requestMarker ?? '', c.attemptCount),
+        );
+      },
+      recordCreated: (i) => {
+        const a = world.acceptances.get(i.id);
+        const c = world.claims.get(i.id);
+        if (world.behaviour.recordCreatedFails > 0) {
+          world.behaviour.recordCreatedFails -= 1;
+          return Promise.reject(new Error('tidb timeout'));
+        }
+        if (
+          c?.claimToken !== i.token ||
+          (a?.state !== 'REQUEST_DISPATCHED' && a?.state !== 'REQUEST_OUTCOME_UNKNOWN')
+        )
+          return Promise.resolve(false);
+        if (
+          [...world.acceptances.values()].some(
+            (x) => x.id !== i.id && x.jsmRequestKey === i.request.requestKey,
+          )
+        )
+          return Promise.resolve(false);
+        world.acceptances.set(i.id, {
+          ...a,
+          state: 'REQUESTED',
+          jsmRequestKey: i.request.requestKey,
+          jsmRequestId: i.request.requestId,
+          customerAccountId: i.request.reporterAccountId,
+          lastErrorCode: null,
+          updatedAt: i.at,
+        });
+        c.claimToken = null;
+        c.claimExpiresAt = null;
+        return Promise.resolve(true);
+      },
+      recordPreflightFailed: (i) => {
+        const a = world.acceptances.get(i.id);
+        const c = world.claims.get(i.id);
+        if (a?.state !== 'REQUESTING' || c?.claimToken !== i.token) return Promise.resolve(false);
+        world.acceptances.set(i.id, {
+          ...a,
+          state: 'REQUEST_FAILED',
+          lastErrorCode: i.code,
+          updatedAt: i.at,
+        });
+        c.claimToken = null;
+        c.claimExpiresAt = null;
+        return Promise.resolve(true);
+      },
+      recordRefused: (i) => {
+        const a = world.acceptances.get(i.id);
+        const c = world.claims.get(i.id);
+        if (a?.state !== 'REQUEST_DISPATCHED' || c?.claimToken !== i.token)
+          return Promise.resolve(false);
+        world.acceptances.set(i.id, {
+          ...a,
+          state: 'REQUEST_REFUSED',
+          lastErrorCode: i.code,
+          updatedAt: i.at,
+        });
+        c.claimToken = null;
+        c.claimExpiresAt = null;
+        return Promise.resolve(true);
+      },
+      recordUnknown: (i) => {
+        const a = world.acceptances.get(i.id);
+        const c = world.claims.get(i.id);
+        if (a?.state !== 'REQUEST_DISPATCHED' || c?.claimToken !== i.token)
+          return Promise.resolve(false);
+        world.acceptances.set(i.id, {
+          ...a,
+          state: 'REQUEST_OUTCOME_UNKNOWN',
+          lastErrorCode: i.code,
+          updatedAt: i.at,
+        });
+        c.claimExpiresAt = null;
+        return Promise.resolve(true);
+      },
+      expireDispatched: (i) => {
+        const a = world.acceptances.get(i.id);
+        const c = world.claims.get(i.id);
+        if (
+          a?.state !== 'REQUEST_DISPATCHED' ||
+          c?.claimToken !== i.tokenRead ||
+          c.claimExpiresAt === null ||
+          !(c.claimExpiresAt <= i.at)
+        )
+          return Promise.resolve(false);
+        world.acceptances.set(i.id, {
+          ...a,
+          state: 'REQUEST_OUTCOME_UNKNOWN',
+          lastErrorCode: 'LEASE_EXPIRED',
+          updatedAt: i.at,
+        });
+        c.claimExpiresAt = null;
+        return Promise.resolve(true);
+      },
+      expireRequesting: (i) => {
+        const a = world.acceptances.get(i.id);
+        const c = world.claims.get(i.id);
+        if (
+          a?.state !== 'REQUESTING' ||
+          c?.claimToken !== i.tokenRead ||
+          c.claimExpiresAt === null ||
+          !(c.claimExpiresAt <= i.at)
+        )
+          return Promise.resolve(false);
+        world.acceptances.set(i.id, { ...a, state: 'PENDING_REQUEST', updatedAt: i.at });
+        c.claimToken = null;
+        c.claimExpiresAt = null;
+        return Promise.resolve(true);
+      },
+      raiseNew: (i) => {
+        const a = world.acceptances.get(i.id);
+        const c = world.claims.get(i.id);
+        if (a?.state !== 'REQUEST_OUTCOME_UNKNOWN' || c?.requestMarker !== i.markerRead)
+          return Promise.resolve(false);
+        world.acceptances.set(i.id, {
+          ...a,
+          state: 'PENDING_REQUEST',
+          lastErrorCode: null,
+          updatedAt: i.at,
+        });
+        c.claimToken = null;
+        c.claimExpiresAt = null;
+        return Promise.resolve(true);
+      },
+      retryRefused: (i) => {
+        const a = world.acceptances.get(i.id);
+        if (
+          a?.state !== 'REQUEST_REFUSED' ||
+          world.claims.get(i.id)?.requestMarker !== i.markerRead
+        )
+          return Promise.resolve(false);
+        world.acceptances.set(i.id, {
+          ...a,
+          state: 'PENDING_REQUEST',
+          lastErrorCode: null,
+          updatedAt: i.at,
+        });
+        return Promise.resolve(true);
+      },
+      takeReconcileGate: (i) => {
+        const a = world.acceptances.get(i.id);
+        const c = world.claims.get(i.id);
+        if (a?.state !== 'REQUEST_OUTCOME_UNKNOWN' || c === undefined)
+          return Promise.resolve(false);
+        if (c.claimExpiresAt !== null && !(c.claimExpiresAt <= i.at)) return Promise.resolve(false);
+        c.claimExpiresAt = i.until;
+        return Promise.resolve(true);
+      },
+      listReconcilable: (at, limit) =>
+        Promise.resolve(
+          [...world.acceptances.values()]
+            .filter((a) => {
+              const c = world.claims.get(a.id);
+              if (a.state === 'REQUESTING' || a.state === 'REQUEST_DISPATCHED')
+                return c?.claimExpiresAt != null && c.claimExpiresAt <= at;
+              if (a.state === 'REQUEST_OUTCOME_UNKNOWN')
+                return c?.claimExpiresAt == null || c.claimExpiresAt <= at;
+              return false;
+            })
+            .slice(0, limit),
+        ),
     },
     settings: {
       get: (k) => Promise.resolve(world.settings.get(k) ?? null),
@@ -781,19 +1055,119 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
         return Promise.resolve();
       },
     },
+    markers: () => {
+      const forced = world.behaviour.markerQueue.shift();
+      if (forced !== undefined) return forced;
+      markerCounter += 1;
+      return markerCounter.toString(16).toUpperCase().padStart(12, '0');
+    },
+    schema: { dispatchReady: () => Promise.resolve(world.behaviour.schemaReady) },
     acceptanceGateway: {
-      createRequest: (input) => {
-        if (world.behaviour.gatewayFails) return Promise.reject(new Error('jsm down'));
+      preflight: async () => {
+        if (world.behaviour.preflightHangs) return new Promise<never>(() => undefined);
+        if (world.behaviour.preflightHold !== null) await world.behaviour.preflightHold;
+        const missing = world.behaviour.preflightMissing;
+        return missing === null ? { ok: true as const } : { ok: false as const, missing };
+      },
+      dispatch: async (ticket, input) => {
         world.gatewayCalls.push({
           commitmentId: input.commitmentId,
           deliveryCycle: input.deliveryCycle,
+          marker: input.marker,
         });
-        const n = world.gatewayCalls.length;
+        if (world.behaviour.gatewayFails) return { kind: 'UNKNOWN', code: 'NETWORK' };
+        const plan = world.behaviour.dispatch({
+          commitmentId: input.commitmentId,
+          deliveryCycle: input.deliveryCycle,
+        });
+        const create = (): FakeJsmIssue => {
+          const n = world.jsmIssues.length + 1;
+          const issue: FakeJsmIssue = {
+            key: `ACC-${String(n)}`,
+            id: String(9000 + n),
+            summary: `Please confirm delivery: ${input.title}${summarySuffix(ticket.marker, input.deliveryCycle)}`,
+            reporter: world.behaviour.reporterAccountId,
+            creatorIsApp: true,
+            createdAt: world.clock.now(),
+          };
+          world.jsmIssues.push(issue);
+          return issue;
+        };
+        switch (plan.kind) {
+          case 'CREATE': {
+            const i = create();
+            return {
+              kind: 'CREATED',
+              requestKey: i.key,
+              requestId: i.id,
+              reporterAccountId: i.reporter,
+            };
+          }
+          case 'HOLD': {
+            await plan.release;
+            const i = create();
+            return {
+              kind: 'CREATED',
+              requestKey: i.key,
+              requestId: i.id,
+              reporterAccountId: i.reporter,
+            };
+          }
+          case 'REFUSE':
+            return { kind: 'REFUSED', status: plan.status, code: `HTTP_${String(plan.status)}` };
+          case 'UNKNOWN_NOT_CREATED':
+            return { kind: 'UNKNOWN', code: plan.code ?? 'HTTP_503' };
+          case 'CREATE_THEN_UNKNOWN':
+            create();
+            return { kind: 'UNKNOWN', code: plan.code ?? 'HTTP_504' };
+          case 'CREATE_THEN_HANG':
+            create();
+            return new Promise<CreateOutcome>(() => undefined);
+          case 'HANG_BEFORE_SEND':
+            return new Promise<CreateOutcome>(() => undefined);
+        }
+      },
+      lookup: (input) => {
+        world.lookupCalls.push(input);
+        if (world.behaviour.lookupFails)
+          return Promise.resolve({ kind: 'FAILED', code: 'HTTP_500' });
+        if (world.behaviour.lookupBlind > 0) {
+          world.behaviour.lookupBlind -= 1;
+          return Promise.resolve({ kind: 'FOUND', candidates: [] });
+        }
+        const token = `KEPT-${input.marker}-C${String(input.deliveryCycle)}`;
+        const found = world.jsmIssues
+          .filter((i) => i.summary.includes(token))
+          .map((i): RequestCandidate => ({
+            requestKey: i.key,
+            requestId: i.id,
+            summary: i.summary,
+            reporterAccountId: i.reporter,
+            creatorIsApp: i.creatorIsApp,
+            createdAt: i.createdAt,
+          }));
         return Promise.resolve({
-          requestKey: `ACC-${String(n)}`,
-          requestId: String(9000 + n),
-          reporterAccountId: world.behaviour.reporterAccountId,
+          kind: 'FOUND',
+          candidates: [...found, ...world.behaviour.lookupExtra],
         });
+      },
+      readRequest: (key) => {
+        const i = world.jsmIssues.find((x) => x.key === key);
+        return Promise.resolve(
+          i === undefined
+            ? { kind: 'NOT_FOUND' }
+            : {
+                kind: 'FOUND',
+                candidate: {
+                  requestKey: i.key,
+                  requestId: i.id,
+                  summary: i.summary,
+                  reporterAccountId: i.reporter,
+                  creatorIsApp: i.creatorIsApp,
+                  createdAt: i.createdAt,
+                },
+              },
+        );
       },
     },
     queue: {
@@ -809,6 +1183,28 @@ export function makeWorld(options: { clock?: TestClock; idPrefix?: string } = {}
       },
     },
   };
+  // Every claim-path call first yields to the scheduler (or dies there); its body stays atomic.
+  const repo = deps.acceptances as unknown as Record<string, (...args: unknown[]) => unknown>;
+  for (const name of [
+    'claim',
+    'fence',
+    'recordCreated',
+    'recordPreflightFailed',
+    'recordRefused',
+    'recordUnknown',
+    'expireDispatched',
+    'expireRequesting',
+    'raiseNew',
+    'retryRefused',
+    'takeReconcileGate',
+  ]) {
+    const original = repo[name];
+    if (original === undefined) throw new Error(`fixture: no ${name}`);
+    repo[name] = async (...args: unknown[]) => {
+      await world.behaviour.jitter?.();
+      return original.apply(repo, args);
+    };
+  }
   world.deps = deps;
   return world;
 }

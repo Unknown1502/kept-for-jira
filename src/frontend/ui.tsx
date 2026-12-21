@@ -134,9 +134,12 @@ export function Banner({
 export function ErrorBanner({
   error,
   onRetry,
+  deniedHint,
 }: {
   error: { code: string; message: string; failure?: Failure };
   onRetry?: () => void;
+  /** Said under the generic text when the server refused: who can use this screen, and what to do. */
+  deniedHint?: string;
 }): ReactNode {
   const denied = error.code === 'FORBIDDEN';
   return (
@@ -146,6 +149,7 @@ export function ErrorBanner({
     >
       <div className="stack-sm">
         <span>{errorMessage(error)}</span>
+        {denied && deniedHint !== undefined ? <span>{deniedHint}</span> : null}
         {error.failure === undefined ? null : (
           <span className="muted sm">Reference {error.failure.reference}</span>
         )}

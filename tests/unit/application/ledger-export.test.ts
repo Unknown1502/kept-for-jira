@@ -85,10 +85,21 @@ describe('exportLedgerCsv', () => {
     const { out, table } = await exported(VIEWER);
     expect(out.includesArr).toBe(false);
     expect(table[0]).not.toContain('ARR (USD)');
-    expect(table[0]).toHaveLength(12);
-    for (const row of table) expect(row).toHaveLength(12);
+    expect(table[0]).toHaveLength(11);
+    for (const row of table) expect(row).toHaveLength(11);
     expect(out.csv).not.toMatch(/240000|180000|95000|60000/);
     expect(out.csv.toLowerCase()).not.toContain('arr');
+  });
+
+  it('owner account ids are for the editor round trip only: a viewer never receives one (D6)', async () => {
+    const editor = await exported(ED);
+    const idCol = editor.table[0]?.indexOf('Owner account id') ?? -1;
+    expect(idCol).toBeGreaterThan(-1);
+    const ids = new Set(editor.table.slice(1).map((r) => r[idCol] ?? ''));
+    expect([...ids].some((id) => id !== '')).toBe(true);
+    const viewer = await exported(VIEWER);
+    expect(viewer.table[0]).not.toContain('Owner account id');
+    for (const id of ids) if (id !== '') expect(viewer.out.csv).not.toContain(id);
   });
 
   it('editor ARR is plain decimal whole units, and blank when not recorded (never 0)', async () => {

@@ -9,7 +9,7 @@ import {
 } from '../../../src/application/notifications';
 import { recomputeCommitment } from '../../../src/application/recompute';
 import { createJiraOwnerNotifier } from '../../../src/infrastructure/jira/jira-notifier';
-import { dateOnly } from '../../helpers/builders';
+import { dateOnly, issue, unavailableIssue } from '../../helpers/builders';
 import { FakeGateway } from '../../helpers/fake-jira-gateway';
 import { release, seedPipeline } from '../../helpers/pipeline';
 
@@ -46,7 +46,9 @@ describe('what a notification contains', () => {
       nextAction: 'REVIEW_PLAN_OR_RENEGOTIATE',
       issueKey: 'PLAT-12',
     });
-    expect(n?.reference).toMatch(/^K-[0-9A-F]{8}$/);
+    // The handle people see in the ledger (C-101), never the hidden K-xxxxxxxx fallback.
+    expect(n?.reference).toMatch(/^C-\d+$/);
+    expect(n?.reference).toBe(s.world.commitments.get(s.c101)?.reference);
     expect(n?.explanation).toContain('2027-02-12');
     expect(JSON.stringify(n)).not.toMatch(/24000000|arr/i);
     // the stored claim payload is just as clean
@@ -97,7 +99,7 @@ describe('policy through the pipeline', () => {
     ]);
   });
 
-  it('losing permission to the issue is announced; a transient fetch failure is not', async () => {
+  it('a transient fetch failure does not notify', async () => {
     const s = await baselined();
     s.jira.issues['PLAT-12'] = 'THROW';
     await run(s, s.c101);
@@ -120,6 +122,66 @@ describe('policy through the pipeline', () => {
       'RECOVERED',
       'WORSENED',
     ]);
+  });
+});
+
+describe('Unknown never posts a Jira comment (ADR 0021)', () => {
+  // The linked issue is still readable but has neither a due date nor a fix version.
+  const noDates = (s: Seeded) => {
+    s.jira.issues['PLAT-12'] = issue({ issueId: '10001', issueKey: 'PLAT-12', fixVersions: [] });
+  };
+
+  it('At risk becoming Unknown because the dates were removed (INSUFFICIENT_EVIDENCE): no notification, however often it repeats', async () => {
+    const s = await baselined();
+    slip(s);
+    await run(s, s.c101);
+    expect(s.world.sentNotifications.map((n) => n.toStatus)).toEqual(['AT_RISK']);
+    noDates(s);
+    await run(s, s.c101);
+    await run(s, s.c101); // the same Jira event processed again
+    await run(s, s.c101);
+    expect(s.world.commitments.get(s.c101)?.riskStatus).toBe('UNKNOWN');
+    expect(s.world.sentNotifications.map((n) => n.toStatus)).toEqual(['AT_RISK']);
+    const unknownClaims = [...s.world.notifications.values()].filter(
+      (r) => r.key.toStatus === 'UNKNOWN',
+    );
+    expect(unknownClaims).toEqual([]);
+  });
+
+  it('On track becoming Unknown because the evidence is unavailable (permission lost): no notification', async () => {
+    const s = await baselined();
+    s.jira.issues['PLAT-12'] = unavailableIssue('PERMISSION_DENIED');
+    await run(s, s.c101);
+    await run(s, s.c101);
+    expect(s.world.commitments.get(s.c101)?.riskStatus).toBe('UNKNOWN');
+    expect(s.world.sentNotifications).toHaveLength(0);
+  });
+
+  it('the repair never delivers a stored Unknown notification from before this rule', async () => {
+    const s = await baselined();
+    slip(s);
+    await run(s, s.c101);
+    const sent = s.world.sentNotifications[0];
+    if (sent === undefined) throw new Error('fixture');
+    expect(parseNotification(JSON.stringify({ ...sent, kind: 'UNVERIFIED' }))).toBeNull();
+  });
+
+  it('a real change still notifies exactly once, by event or by a manual re-evaluation, and a repeat adds nothing', async () => {
+    const s = await baselined();
+    slip(s);
+    const manual = () =>
+      recomputeCommitment(s.world.deps, {
+        commitmentId: s.c101,
+        trigger: 'manual_reevaluate',
+        correlationId: 'manual',
+      });
+    await manual();
+    await run(s, s.c101); // the Jira event for the same change
+    await manual();
+    expect(s.world.sentNotifications.map((n) => n.kind)).toEqual(['WORSENED']);
+    const repaired = await repairNotifications(s.world.deps);
+    expect(repaired.delivered).toBe(0);
+    expect(s.world.sentNotifications).toHaveLength(1);
   });
 });
 
@@ -258,6 +320,15 @@ describe('Jira comment adapter (reconciliation, ADF, no ARR)', () => {
     expect(body).toContain('Acme Health');
     expect(body).not.toMatch(/24000000|\$|arr/i);
     expect(g.calls.find((c) => c.op === 'addComment')?.arg).toBe('PLAT-12');
+  });
+
+  it('names the commitment by its C-### handle in the comment text', async () => {
+    const n = await sample();
+    const g = new FakeGateway();
+    await notifier(g).notifyOwner(n);
+    const body = JSON.stringify(g.comments[0]?.body);
+    expect(body).toMatch(/C-\d+/);
+    expect(body).not.toMatch(/K-[0-9A-F]{8}/);
   });
 
   it('reuses an existing comment carrying the marker instead of posting again', async () => {

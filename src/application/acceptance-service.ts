@@ -3,6 +3,7 @@ import { conflict, notFound, validationError } from '../domain/shared/domain-err
 import type { DateOnly } from '../domain/shared/dates';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
+import { ensureGapHold } from './gap-hold';
 import type { Acceptance, Caller, Deps } from './ports';
 import { persistChange } from './support';
 
@@ -139,6 +140,12 @@ export async function decideAcceptance(
     });
     if (cas !== 'OK') return err(conflict('Please try again.'));
     if (decision === 'REPORT_GAP') {
+      // Hold the new cycle at once. Best effort: the recompute below creates it if this fails.
+      try {
+        await ensureGapHold(deps, moved.value.commitment);
+      } catch {
+        deps.logger.warn('gap_hold.create_deferred', { commitmentId: commitment.id });
+      }
       try {
         await deps.queue.enqueue(commitment.id, 'gap_reported');
       } catch {

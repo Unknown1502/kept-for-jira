@@ -7,7 +7,7 @@ import type { Result } from '../domain/shared/result';
 import { getDisplaySettings } from './display-settings';
 import { driftPointsOf } from './forecast-drift';
 import type { Caller, CommitmentLink, Deps } from './ports';
-import { acceptanceFor } from './presentation/dimensions';
+import { acceptanceFor, acceptanceNeedsEditor } from './presentation/dimensions';
 import { dayOf, loadPortfolio } from './presentation/portfolio';
 import type { Loaded } from './presentation/portfolio';
 import { riskDisplay } from './presentation/status';
@@ -177,9 +177,12 @@ export async function getProtectionCenter(
   const stages = new Map<string, AcceptanceStage>();
   let acceptanceUnavailable = false;
   try {
-    for (const l of delivered) {
+    // Delivered promises, plus active ones in a later cycle: those may be held after a gap report.
+    const afterGap = active.filter((l) => l.commitment.deliveryCycle >= 2);
+    for (const l of [...delivered, ...afterGap]) {
       const label = await acceptanceFor(deps, l.commitment);
-      stages.set(l.commitment.id, STAGE[label] ?? 'NOT_REQUESTED');
+      const needsEditor = await acceptanceNeedsEditor(deps, l.commitment);
+      stages.set(l.commitment.id, needsEditor ? 'NEEDS_EDITOR' : (STAGE[label] ?? 'NOT_REQUESTED'));
     }
   } catch {
     deps.logger.error('protection.acceptance_read_failed', {});

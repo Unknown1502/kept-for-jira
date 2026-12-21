@@ -4,6 +4,7 @@ import type { EvidenceQualityView } from '../application/evidence-quality';
 import { formatDate } from '../application/presentation/format';
 import { callApi } from './api';
 import { Card } from './DetailParts';
+import { cardKey } from './detail-view-model';
 import { headlineOf, RISK_SEPARATION_NOTE, unverifiedText } from './evidence-quality-view';
 import { Btn, ErrorBanner, JiraLink, Loading } from './ui';
 import { useRemote } from './use-remote';
@@ -11,10 +12,17 @@ import { useRemote } from './use-remote';
 const GLYPH = { ok: '✓', attention: '▲', unknown: '?' } as const;
 
 /** The flags themselves. Glyph + words, never colour alone. */
-export function EvidenceQualityBody({ id }: { id: string }): ReactNode {
+export function EvidenceQualityBody({
+  id,
+  revision = 0,
+}: {
+  id: string;
+  /** Bumped by the host when the commitment was re-evaluated or edited. */
+  revision?: number;
+}): ReactNode {
   const remote = useRemote<EvidenceQualityView>(
     () => callApi<EvidenceQualityView>('getEvidenceQuality', { id }),
-    id,
+    cardKey(id, revision),
   );
   const q = remote.data;
   if (q === null) {
@@ -81,10 +89,16 @@ export function EvidenceQualityBody({ id }: { id: string }): ReactNode {
   );
 }
 
-export function EvidenceQualityCard({ id }: { id: string }): ReactNode {
+export function EvidenceQualityCard({
+  id,
+  revision = 0,
+}: {
+  id: string;
+  revision?: number;
+}): ReactNode {
   return (
     <Card title="Evidence quality">
-      <EvidenceQualityBody id={id} />
+      <EvidenceQualityBody id={id} revision={revision} />
     </Card>
   );
 }

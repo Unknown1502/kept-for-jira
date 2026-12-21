@@ -5,6 +5,7 @@ import type { CommitmentDetail } from '../application/ledger-service';
 import type { CommitmentViewModel } from '../application/presentation/commitment-view';
 import type { ReevaluationResult } from '../application/reevaluate';
 import type { EditorCommitmentView } from '../application/views';
+import { AcceptanceRecoveryDialog } from './AcceptanceRecoveryDialog';
 import { ActionDialog } from './ActionDialog';
 import { callApi } from './api';
 import {
@@ -30,7 +31,7 @@ import { useShortcut } from './ShortcutHost';
 import { useRemote } from './use-remote';
 import { retainedNotice } from './view-model';
 
-type DialogKind = null | 'renegotiate' | 'waive';
+type DialogKind = null | 'renegotiate' | 'waive' | 'ready' | 'resolve-request' | 'retry-request';
 
 interface Props {
   readonly id: string;
@@ -64,11 +65,14 @@ export function DetailView({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [manageLinks, setManageLinks] = useState(false);
+  // Bumped on every reload so the cards that fetch their own data (evidence, drift) reload too.
+  const [revision, setRevision] = useState(0);
   const [actionError, setActionError] = useState<{ code: string; message: string } | null>(null);
 
   const reloadAll = (): void => {
     model.reload();
     editor.reload();
+    setRevision((r) => r + 1);
   };
   useShortcut('refresh', () => {
     if (model.loading) return false;
@@ -148,6 +152,9 @@ export function DetailView({
   const runStep = (): void => {
     if (step.kind === 'activate') activate();
     else if (step.kind === 'renegotiate') setDialog('renegotiate');
+    else if (step.kind === 'mark-ready') setDialog('ready');
+    else if (step.kind === 'resolve-request') setDialog('resolve-request');
+    else if (step.kind === 'retry-request') setDialog('retry-request');
   };
 
   return (
@@ -281,9 +288,9 @@ export function DetailView({
             ) : null}
           </EvidenceCard>
 
-          <EvidenceQualityCard id={id} />
+          <EvidenceQualityCard id={id} revision={revision} />
 
-          <ForecastDriftCard id={id} />
+          <ForecastDriftCard id={id} revision={revision} />
 
           <TimelineCard entries={v.timeline} />
         </div>
@@ -305,7 +312,19 @@ export function DetailView({
         </div>
       </div>
 
-      {dialog !== null ? (
+      {dialog === 'resolve-request' || dialog === 'retry-request' ? (
+        <AcceptanceRecoveryDialog
+          mode={dialog === 'retry-request' ? 'retry' : 'resolve'}
+          id={id}
+          reference={v.reference}
+          onClose={closeDialog}
+          onDone={(message) => {
+            closeDialog();
+            setNotice(message);
+            reloadAll();
+          }}
+        />
+      ) : dialog !== null ? (
         <ActionDialog
           kind={dialog}
           id={id}

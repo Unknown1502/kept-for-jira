@@ -3,9 +3,15 @@ import type { ReactNode } from 'react';
 
 import { callApi } from './api';
 import { Btn, Dialog, ErrorBanner, Field, valueOf } from './ui';
-import { renegotiateProblems, WAIVER_REASON_MIN, waiverProblem } from './view-model';
+import {
+  READY_REASON_MIN,
+  readyProblem,
+  renegotiateProblems,
+  WAIVER_REASON_MIN,
+  waiverProblem,
+} from './view-model';
 
-export type ActionKind = 'renegotiate' | 'waive';
+export type ActionKind = 'renegotiate' | 'waive' | 'ready';
 
 interface Props {
   readonly kind: ActionKind;
@@ -46,7 +52,7 @@ export function ActionDialog({
   const problems =
     kind === 'renegotiate'
       ? renegotiateProblems(newDate, dueDate, reason)
-      : { date: null, reason: waiverProblem(reason) };
+      : { date: null, reason: kind === 'ready' ? readyProblem(reason) : waiverProblem(reason) };
 
   const submit = async (): Promise<void> => {
     setShowErrors(true);
@@ -54,24 +60,28 @@ export function ActionDialog({
     setBusy(true);
     setError(null);
     const r =
-      kind === 'waive'
-        ? await callApi<unknown>('waiveCommitment', {
-            id,
-            expectedRowVersion: rowVersion,
-            reason: reason.trim(),
-          })
-        : await callApi<unknown>('renegotiateCommitment', {
-            id,
-            expectedRowVersion: rowVersion,
-            newDueDate: newDate,
-            reason: reason.trim(),
-          });
+      kind === 'ready'
+        ? await callApi<unknown>('markReadyForReacceptance', { id, reason: reason.trim() })
+        : kind === 'waive'
+          ? await callApi<unknown>('waiveCommitment', {
+              id,
+              expectedRowVersion: rowVersion,
+              reason: reason.trim(),
+            })
+          : await callApi<unknown>('renegotiateCommitment', {
+              id,
+              expectedRowVersion: rowVersion,
+              newDueDate: newDate,
+              reason: reason.trim(),
+            });
     setBusy(false);
     if (r.ok) {
       onDone(
-        kind === 'waive'
-          ? 'Commitment waived.'
-          : 'Contract date renegotiated. The original date stays in the timeline.',
+        kind === 'ready'
+          ? 'Marked ready. Kept asks the customer again once Jira shows the work Done.'
+          : kind === 'waive'
+            ? 'Commitment waived.'
+            : 'Contract date renegotiated. The original date stays in the timeline.',
       );
     } else {
       setError(r.error);
@@ -81,7 +91,11 @@ export function ActionDialog({
   return (
     <Dialog
       title={
-        kind === 'renegotiate' ? 'Renegotiate the contract date' : `Record waiver for ${reference}?`
+        kind === 'renegotiate'
+          ? 'Renegotiate the contract date'
+          : kind === 'ready'
+            ? `Mark ${reference} ready for re-acceptance?`
+            : `Record waiver for ${reference}?`
       }
       onClose={onClose}
       footer={
@@ -92,7 +106,11 @@ export function ActionDialog({
             disabled={busy}
             onClick={() => void submit()}
           >
-            {kind === 'renegotiate' ? 'Save new date' : 'Record waiver'}
+            {kind === 'renegotiate'
+              ? 'Save new date'
+              : kind === 'ready'
+                ? 'Mark ready'
+                : 'Record waiver'}
           </Btn>
         </>
       }
@@ -115,6 +133,12 @@ export function ActionDialog({
               }}
             />
           </Field>
+        ) : kind === 'ready' ? (
+          <p>
+            The customer reported a gap. Marking this ready tells Kept the gap is fixed: it asks the
+            customer again as soon as Jira shows the linked work Done. It does not mark anything
+            delivered or fulfilled, and it is recorded in the timeline with your name.
+          </p>
         ) : (
           <p>
             Waiving keeps the commitment and its timeline but stops tracking it. This cannot be
@@ -123,11 +147,13 @@ export function ActionDialog({
         )}
         <Field
           id="reason"
-          label="Reason (required)"
+          label={kind === 'ready' ? 'What was fixed (required)' : 'Reason (required)'}
           error={showErrors ? problems.reason : null}
           {...(kind === 'waive'
             ? { help: `At least ${String(WAIVER_REASON_MIN)} characters.` }
-            : {})}
+            : kind === 'ready'
+              ? { help: `At least ${String(READY_REASON_MIN)} characters.` }
+              : {})}
         >
           <input
             id="reason"

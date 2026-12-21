@@ -297,6 +297,8 @@ function acceptanceItem(a: AutomationActivity, missing: readonly string[]): Auto
       { label: 'Confirmed', value: x.confirmed },
       { label: 'Gap reported', value: x.gapReported },
       { label: 'Request failed', value: x.requestFailed },
+      { label: 'Being raised', value: x.inFlight },
+      { label: 'Needs an Editor', value: x.needsEditor },
     ],
     required: missing,
     manualChecks: [
@@ -317,7 +319,14 @@ function acceptanceItem(a: AutomationActivity, missing: readonly string[]): Auto
       evidence: `${String(x.requestFailed)} request(s) could not be raised. Check Settings and retry.`,
     };
   }
-  if (x.requested + x.confirmed + x.gapReported + x.pending === 0) {
+  if (x.needsEditor > 0) {
+    return {
+      ...base,
+      state: 'ATTENTION',
+      evidence: `${String(x.needsEditor)} request(s) have an unknown or refused outcome. Kept sends nothing more until an Editor checks the service desk and decides.`,
+    };
+  }
+  if (x.requested + x.confirmed + x.gapReported + x.pending + x.inFlight === 0) {
     return {
       ...base,
       state: 'WAITING',

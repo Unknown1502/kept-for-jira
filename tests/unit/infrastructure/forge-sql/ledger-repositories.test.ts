@@ -331,6 +331,40 @@ describe('acceptance repository', () => {
   });
 });
 
+describe('acceptance repository: the gap hold row (ADR 0022)', () => {
+  const held = (over: Partial<Acceptance> = {}) =>
+    acceptance({
+      id: deterministicUuid('acc-held'),
+      deliveryCycle: 2,
+      jsmRequestKey: null,
+      jsmRequestId: null,
+      customerAccountId: null,
+      state: 'AWAITING_REDELIVERY',
+      ...over,
+    });
+
+  it('stores and reads a held row with no request key, and keeps one per cycle', async () => {
+    const repo = new SqlAcceptanceRepository(createSqliteHarness().executor);
+    await repo.createIfAbsent(acceptance({ state: 'GAP_REPORTED', note: 'missing columns' }));
+    const row = held();
+    expect(await repo.createIfAbsent(row)).toEqual({ created: true, acceptance: row });
+    const again = await repo.createIfAbsent(held({ id: deterministicUuid('acc-held-2') }));
+    expect(again).toEqual({ created: false, acceptance: row });
+    expect(await repo.getByCommitmentCycle(CID, 2)).toEqual(row);
+    expect(await repo.getByRequestKey('SUP-1')).toMatchObject({ state: 'GAP_REPORTED' });
+  });
+
+  it('releases the hold exactly once: the second compare-and-set loses', async () => {
+    const repo = new SqlAcceptanceRepository(createSqliteHarness().executor);
+    const row = held();
+    await repo.createIfAbsent(row);
+    const released = { ...row, state: 'PENDING_REQUEST' as const };
+    expect(await repo.update(released, 'AWAITING_REDELIVERY')).toBe('OK');
+    expect(await repo.update(released, 'AWAITING_REDELIVERY')).toBe('CONFLICT');
+    expect((await repo.getByCommitmentCycle(CID, 2))?.state).toBe('PENDING_REQUEST');
+  });
+});
+
 describe('settings repository', () => {
   it('upserts and reads', async () => {
     const repo = new SqlSettingsRepository(createSqliteHarness().executor);

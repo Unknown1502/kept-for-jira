@@ -1,3 +1,5 @@
+import { SWEEP_RECONCILE_LIMIT } from './acceptance-claim';
+import { reconcileStaleAcceptances } from './acceptance-reconcile';
 import { LAST_SWEEP_KEY, recordRun } from './automation-record';
 import { repairInbox } from './event-pipeline';
 import { repairIssueProperties } from './issue-property-sync';
@@ -82,6 +84,16 @@ export async function dailySweep(deps: Deps, correlationId: string): Promise<Swe
     deps.logger.error('sweep.notification_repair_failed', { correlationId });
   }
 
+  // Requests whose outcome is unknown, or whose owner died: looked up by marker, never re-sent
+  // (ADR 0023). Capped, isolated, and before the loop so a recompute sees the settled state.
+  let acceptancesReconciled = 0;
+  try {
+    const r = await reconcileStaleAcceptances(deps, correlationId, SWEEP_RECONCILE_LIMIT);
+    acceptancesReconciled = r.examined;
+  } catch {
+    deps.logger.error('sweep.acceptance_repair_failed', { correlationId });
+  }
+
   for (;;) {
     const batch = await deps.commitments.listOpen(after, BATCH);
     if (batch.length === 0) break;
@@ -123,6 +135,7 @@ export async function dailySweep(deps: Deps, correlationId: string): Promise<Swe
 
   deps.logger.info('sweep.done', {
     ...repairs,
+    acceptancesReconciled,
     examined,
     evaluated,
     statusChanges,

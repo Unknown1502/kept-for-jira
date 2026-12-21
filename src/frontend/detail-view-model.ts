@@ -204,6 +204,26 @@ export function actorLine(e: Pick<TimelineEntry, 'actor' | 'when' | 'actorIsAcco
   return e.actorIsAccount ? e.when : `${e.actor} · ${e.when}`;
 }
 
+/**
+ * The line under an audit-trail title in the Proof Inspector. A person is returned as an account id
+ * for the display-name component to resolve; the text never carries the raw id.
+ */
+export function auditMeta(
+  e: Pick<TimelineEntry, 'actor' | 'actorIsAccount' | 'when' | 'provenance'>,
+): { readonly accountId: string | null; readonly text: string } {
+  return e.actorIsAccount
+    ? { accountId: e.actor, text: `${e.when} · ${e.provenance}` }
+    : { accountId: null, text: `${e.when} · ${e.actor} · ${e.provenance}` };
+}
+
+/**
+ * Request key of a card that fetches its own data. It changes with the commitment and with every
+ * reload of the view that hosts the card, so a re-evaluation or an edit is never shown stale.
+ */
+export function cardKey(id: string, revision: number): string {
+  return `${id}:${String(revision)}`;
+}
+
 export interface WhyRow {
   readonly label: string;
   readonly text: string;

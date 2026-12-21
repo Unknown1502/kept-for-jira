@@ -123,6 +123,28 @@ describe('Jira delivery facts', () => {
     expect(g.calls.some((c) => c.op === 'search')).toBe(false);
   });
 
+  it('keeps the exact resolution instant (UTC) so a later redelivery can be told from the rejected one', async () => {
+    const g = new FakeGateway();
+    g.issues.set(
+      '10001',
+      ok(issueBody({ category: 'done', resolutiondate: '2027-01-17T23:30:00.000-0500' })),
+    );
+    const fact = await readOne(g);
+    expect(fact).toMatchObject({
+      resolutionDate: '2027-01-18',
+      resolvedAt: '2027-01-18T04:30:00.000Z',
+    });
+  });
+
+  it('an open issue has no resolution instant', async () => {
+    const g = new FakeGateway();
+    g.issues.set('10001', ok(issueBody({})));
+    g.searches.push(() => ok({ issues: [], isLast: true }));
+    const fact = await readOne(g);
+    expect(fact).toMatchObject({ isDone: false, resolutionDate: null });
+    expect((fact as { resolvedAt?: unknown }).resolvedAt ?? null).toBeNull();
+  });
+
   it('shared versions are fetched once per read even when two links use them', async () => {
     const g = new FakeGateway();
     for (const id of ['10001', '10002']) {

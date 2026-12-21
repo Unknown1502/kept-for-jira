@@ -11,7 +11,13 @@ import type { ApiResponse, ModuleKind } from '../../src/application/api';
 import { recomputeCommitment } from '../../src/application/recompute';
 import { extensionTypeOf, moduleFrom } from '../../src/functions/resolver';
 import type { FakeWorld } from '../helpers/fakes';
-import { activeLinkedCommitment, CUSTOMER, deliveredFacts, EDITOR } from '../helpers/scenario';
+import {
+  activeLinkedCommitment,
+  CUSTOMER,
+  deliveredFacts,
+  EDITOR,
+  VIEWER,
+} from '../helpers/scenario';
 
 const HOST = { issueId: '10001', issueKey: 'PLAT-12' };
 const PORTAL_ONLY = ['getPortalAcceptance', 'confirmDelivery', 'reportGap'];
@@ -181,6 +187,55 @@ describe('the Kept page and the issue panel', () => {
     const { world } = await deliveredWorld();
     const r = await call(world, EDITOR.accountId, 'GLOBAL_PAGE', 'getLedgerView', { query: {} });
     expect(r.ok).toBe(true);
+  });
+});
+
+describe('JSM request recovery (ADR 0023)', () => {
+  const RECOVERY = ['resolveUnknownAcceptance', 'retryRefusedAcceptance'];
+  const BODY = {
+    action: 'RAISE_NEW',
+    reason: 'Checked the service desk: no request exists.',
+    acknowledgeDuplicateRisk: true,
+  };
+
+  it('is a Kept-page function only, closed to the portal and the issue panel', () => {
+    for (const name of RECOVERY) {
+      expect(API_FUNCTIONS).toContain(name);
+      expect(modulesAllowedFor(name)).toEqual(['GLOBAL_PAGE']);
+    }
+  });
+
+  it('a portal customer, even in the editor group, and a viewer cannot run it and nothing changes', async () => {
+    const { world, commitmentId } = await deliveredWorld();
+    world.editors.add(CUSTOMER.accountId);
+    const before = JSON.stringify([...world.acceptances.values()]);
+    const audit = world.audit.length;
+    for (const name of RECOVERY) {
+      const payload = { id: commitmentId, ...BODY };
+      const portal = await call(world, CUSTOMER.accountId, 'PORTAL', name, payload, { host: HOST });
+      expect(portal, name).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+      const panel = await call(world, EDITOR.accountId, 'ISSUE_PANEL', name, payload, {
+        host: HOST,
+      });
+      expect(panel, name).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+      const viewer = await call(world, VIEWER.accountId, 'GLOBAL_PAGE', name, payload);
+      expect(viewer, name).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+    }
+    expect(JSON.stringify([...world.acceptances.values()])).toBe(before);
+    expect(world.audit.length).toBe(audit);
+  });
+
+  it('an Editor on the Kept page reaches the use case (a request that is not unknown is refused by it)', async () => {
+    const { world, commitmentId } = await deliveredWorld();
+    for (const name of RECOVERY) {
+      const r = await call(world, EDITOR.accountId, 'GLOBAL_PAGE', name, {
+        id: commitmentId,
+        ...BODY,
+      });
+      expect(r.ok, name).toBe(false);
+      expect(r, name).not.toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+      expect(r, name).not.toMatchObject({ ok: false, error: { code: 'UNKNOWN_FUNCTION' } });
+    }
   });
 });
 

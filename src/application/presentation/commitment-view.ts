@@ -1,4 +1,5 @@
 import type { AuditEvent } from '../../domain/audit/audit-event';
+import { markerToken } from '../../domain/commitments/acceptance-marker';
 import type { LifecycleState } from '../../domain/commitments/commitment.entity';
 import { isOpenLifecycleState } from '../../domain/commitments/commitment.entity';
 import type {
@@ -11,8 +12,9 @@ import type { DateOnly } from '../../domain/shared/dates';
 import { notFound } from '../../domain/shared/domain-error';
 import { err, ok } from '../../domain/shared/result';
 import type { Result } from '../../domain/shared/result';
-import type { Caller, Deps, StoredEvaluation } from '../ports';
+import type { Acceptance, Caller, Deps, StoredEvaluation } from '../ports';
 import { getDisplaySettings } from '../display-settings';
+import { readGapHold } from '../gap-hold';
 import { isEditor, loadForecastConfig } from '../support';
 import { commitmentReference } from '../views';
 import {
@@ -105,7 +107,15 @@ export interface CommitmentViewModel {
     readonly text: string;
     readonly action: {
       readonly label: string;
-      readonly kind: 'open-issue' | 'link-work' | 'renegotiate' | 'activate' | 'none';
+      readonly kind:
+        | 'open-issue'
+        | 'link-work'
+        | 'renegotiate'
+        | 'activate'
+        | 'mark-ready'
+        | 'resolve-request'
+        | 'retry-request'
+        | 'none';
       readonly issueKey: string | null;
     };
   };
@@ -172,7 +182,118 @@ export const ACCEPTANCE: Readonly<Record<string, AcceptanceLabel>> = {
   REQUESTED: 'Awaiting response',
   CONFIRMED: 'Accepted',
   GAP_REPORTED: 'Gap reported',
+  /** The gap hold (ADR 0022): the customer said what is missing and Kept waits for redelivery. */
+  AWAITING_REDELIVERY: 'Gap reported',
+  /**
+   * ADR 0023: Kept has no confirmed request in the customer's portal in any of these four, so the
+   * honest word is still 'Not requested'. What is going on is said by the next step, for Editors.
+   */
+  REQUESTING: 'Not requested',
+  REQUEST_DISPATCHED: 'Not requested',
+  REQUEST_OUTCOME_UNKNOWN: 'Not requested',
+  REQUEST_REFUSED: 'Not requested',
 };
+
+function unknownText(after: Record<string, unknown>): string {
+  const reason = str(after['reason']);
+  if (reason === 'LEASE_EXPIRED') {
+    return 'The request was being sent and the sender did not report back. Kept looks for it by its marker and sends nothing more by itself.';
+  }
+  if (reason === 'MULTIPLE_MATCHES') {
+    const keys = Array.isArray(after['requestKeys'])
+      ? after['requestKeys'].filter((k): k is string => typeof k === 'string').join(', ')
+      : '';
+    return `More than one request carries the marker${keys === '' ? '' : ` (${keys})`}. An Editor must choose one.`;
+  }
+  return 'Jira Service Management gave an unclear answer, so the request may or may not exist. Kept looks for it by its marker and sends nothing more by itself.';
+}
+
+function reconciledEntry(
+  after: Record<string, unknown>,
+): Pick<TimelineEntry, 'title' | 'before' | 'after' | 'explanation'> {
+  const reason = str(after['reason']);
+  const key = str(after['requestKey']);
+  switch (after['action']) {
+    case 'LINK':
+      return {
+        title: 'Request linked by an Editor',
+        before: 'Outcome unknown',
+        after: 'Awaiting response',
+        explanation: `${key ?? 'The request'}: ${reason ?? 'no reason recorded'}`,
+      };
+    case 'RAISE_NEW':
+      return {
+        title: 'New request authorised by an Editor',
+        before: 'Outcome unknown',
+        after: 'Not requested',
+        explanation: `The Editor accepted the risk of a duplicate: ${reason ?? 'no reason recorded'}`,
+      };
+    case 'RETRY':
+      return {
+        title: 'Refused request retried by an Editor',
+        before: 'Refused',
+        after: 'Not requested',
+        explanation: reason ?? 'no reason recorded',
+      };
+    case 'LATE_RESULT':
+      return {
+        title: 'A late result was recorded, not linked',
+        before: null,
+        after: null,
+        explanation: `${key ?? 'A request'} was created by an earlier attempt. It was not linked because the promise had moved on.`,
+      };
+    default:
+      return {
+        title: 'Acceptance request reconciled',
+        before: null,
+        after: null,
+        explanation: null,
+      };
+  }
+}
+
+/** The next step while the request is being raised, unknown or refused (ADR 0023); null otherwise. */
+async function requestStep(
+  deps: Deps,
+  row: Acceptance,
+  customerName: string,
+  canAct: boolean,
+): Promise<CommitmentViewModel['nextStep'] | null> {
+  const none = { label: '', kind: 'none', issueKey: null } as const;
+  switch (row.state) {
+    case 'REQUESTING':
+    case 'REQUEST_DISPATCHED':
+      return {
+        text: `Kept is raising the acceptance request in the ${customerName} JSM portal.`,
+        action: none,
+      };
+    case 'REQUEST_OUTCOME_UNKNOWN': {
+      // The marker is printed in the request title, so an Editor can search the service desk for it.
+      let search = '';
+      if (canAct) {
+        const claim = await deps.acceptances.readClaim(row.id).catch(() => null);
+        if (claim?.requestMarker !== null && claim?.requestMarker !== undefined) {
+          search = ` Search the service desk for ${markerToken(claim.requestMarker, row.deliveryCycle)}.`;
+        }
+      }
+      return {
+        text: `Kept could not confirm whether the acceptance request for ${customerName} was created, and it sends nothing more by itself.${canAct ? `${search} If it exists, link it. If it does not exist, raise a new one.` : ' An Editor needs to check it.'}`,
+        action: canAct
+          ? { label: 'Resolve the request', kind: 'resolve-request', issueKey: null }
+          : none,
+      };
+    }
+    case 'REQUEST_REFUSED':
+      return {
+        text: `Jira Service Management refused the acceptance request${row.lastErrorCode === null ? '' : ` (${row.lastErrorCode})`}. Nothing was created and Kept does not send it again by itself.${canAct ? ' Check the service desk setup, then retry.' : ' An Editor needs to retry it.'}`,
+        action: canAct
+          ? { label: 'Retry the request', kind: 'retry-request', issueKey: null }
+          : none,
+      };
+    default:
+      return null;
+  }
+}
 
 /** Builds the timeline: persisted audit events plus the forecast changes stored with the evaluations. */
 export function buildTimeline(
@@ -303,6 +424,12 @@ export function buildTimeline(
           title: 'Acceptance requested in Jira Service Management',
           before: 'Not requested',
           after: 'Awaiting response',
+          explanation:
+            after['method'] === 'ADOPTED_BY_LOOKUP'
+              ? 'Found by its marker after an unclear result. No second request was created.'
+              : after['method'] === 'LINKED_BY_EDITOR'
+                ? 'Linked by an Editor after checking the service desk.'
+                : null,
         });
         break;
       case 'ACCEPTANCE_REQUEST_FAILED':
@@ -310,8 +437,25 @@ export function buildTimeline(
           ...base,
           rank: 9,
           title: 'Acceptance request not created',
-          explanation: 'Kept retries it.',
+          // Before the send nothing could exist, so Kept retries; after it, only an Editor may retry.
+          explanation:
+            after['phase'] === 'POST_DISPATCH'
+              ? 'Jira Service Management refused it. Kept does not send it again by itself: an Editor retries.'
+              : 'Setup was incomplete, so nothing was sent. Kept retries once setup is finished.',
         });
+        break;
+      case 'ACCEPTANCE_OUTCOME_UNKNOWN':
+        out.push({
+          ...base,
+          rank: 9,
+          title: 'Acceptance request outcome unknown',
+          before: 'Not requested',
+          after: 'Outcome unknown',
+          explanation: unknownText(after),
+        });
+        break;
+      case 'ACCEPTANCE_RECONCILED':
+        out.push({ ...base, rank: 9, ...reconciledEntry(after) });
         break;
       case 'CUSTOMER_CONFIRMED':
         out.push({
@@ -351,6 +495,19 @@ export function buildTimeline(
           after: 'Gap reported',
           explanation:
             'The promise is Active again in a new delivery cycle. The first delivery stays in the history.',
+        });
+        break;
+      case 'GAP_HOLD_RELEASED':
+        out.push({
+          ...base,
+          rank: 7,
+          title: 'Ready for acceptance again',
+          before: 'Gap reported',
+          after: 'Ready to ask the customer',
+          explanation:
+            after['method'] === 'EDITOR'
+              ? `An Editor marked it ready: ${str(after['reason']) ?? 'no reason recorded'}`
+              : 'Jira shows the linked work completed again after the gap report.',
         });
         break;
       case 'COMMITMENT_RENEGOTIATED':
@@ -528,6 +685,20 @@ function nextStep(
   }
 }
 
+/** The next step while a customer's gap report holds the promise open (ADR 0022). */
+function heldNextStep(
+  customerName: string,
+  gapOn: string,
+  canAct: boolean,
+): CommitmentViewModel['nextStep'] {
+  return {
+    text: `${customerName} reported a gap on ${gapOn}. Kept will not ask for acceptance again until the linked work is delivered again: reopen it and complete it again, or mark it ready once the gap is fixed.`,
+    action: canAct
+      ? { label: 'Mark ready for re-acceptance', kind: 'mark-ready', issueKey: null }
+      : { label: '', kind: 'none', issueKey: null },
+  };
+}
+
 function tracker(state: LifecycleState): CommitmentViewModel['lifecycleTracker'] {
   const order: LifecycleState[] = ['DRAFT', 'ACTIVE', 'DELIVERED_PENDING_ACCEPTANCE', 'FULFILLED'];
   const at = state === 'WAIVED' ? -1 : order.indexOf(state);
@@ -621,8 +792,19 @@ export async function getCommitmentView(
   const input = deltaInputOf(l, today);
   const threshold = consequenceThreshold(c.consequence, c.dueDate);
   const acceptanceRow = await deps.acceptances.getByCommitmentCycle(c.id, c.deliveryCycle);
+  // A customer's gap report holds the promise open until the work is delivered again (ADR 0022).
+  const hold = await readGapHold(deps, c);
+  const gapOn = hold === null ? null : formatDate(dayOf(hold.gapReportedAt, tz));
   const acceptance: AcceptanceLabel =
-    acceptanceRow === null ? 'Not requested' : (ACCEPTANCE[acceptanceRow.state] ?? 'Not requested');
+    hold !== null
+      ? 'Gap reported'
+      : acceptanceRow === null
+        ? 'Not requested'
+        : (ACCEPTANCE[acceptanceRow.state] ?? 'Not requested');
+  const recovery =
+    acceptanceRow !== null && c.lifecycleState === 'DELIVERED_PENDING_ACCEPTANCE'
+      ? await requestStep(deps, acceptanceRow, c.customerName, editor)
+      : null;
   const fulfilledOn =
     c.lifecycleState === 'FULFILLED' &&
     acceptanceRow?.decidedAt !== null &&
@@ -706,11 +888,14 @@ export async function getCommitmentView(
       acceptance,
       evaluated: evaluatedOn,
     },
-    sentence: showDelta
-      ? deltaSentence({ ...input, fulfilledOn })
-      : c.lifecycleState === 'DRAFT'
-        ? 'This promise is a Draft and is not evaluated until it is activated.'
-        : 'This promise is waived. It has no forecast and is out of risk counts.',
+    sentence:
+      gapOn !== null
+        ? `The customer reported a gap on ${gapOn}. The promise stays open until the linked work is delivered again.`
+        : showDelta
+          ? deltaSentence({ ...input, fulfilledOn })
+          : c.lifecycleState === 'DRAFT'
+            ? 'This promise is a Draft and is not evaluated until it is activated.'
+            : 'This promise is waived. It has no forecast and is out of risk counts.',
     delta,
     deltaLabels:
       delta === null
@@ -749,19 +934,26 @@ export async function getCommitmentView(
                 ? 'Throughput forecast (P50/P85). It needs at least 4 weeks of project history, and this build of Kept does not read throughput yet.'
                 : null,
           },
-    nextStep: nextStep(l, primaryKey, config.riskMarginDays),
+    nextStep:
+      gapOn !== null
+        ? heldNextStep(c.customerName, gapOn, editor)
+        : (recovery ?? nextStep(l, primaryKey, config.riskMarginDays)),
     evidence: evidence.rows,
     evidenceNote: evidence.note,
     timeline: buildTimeline(events, l.history, tz, config.riskMarginDays, c.dueDate, today),
     lifecycleTracker: tracker(c.lifecycleState),
     acceptanceText:
-      acceptance === 'Accepted'
-        ? `Confirmed by the ${c.customerName} contact${fulfilledOn === null ? '' : ` on ${formatDate(fulfilledOn)}`} in the JSM portal.`
-        : acceptance === 'Awaiting response'
-          ? `A request is waiting in the ${c.customerName} JSM portal.`
-          : acceptance === 'Gap reported'
-            ? 'The customer reported a gap. The promise is Active again.'
-            : 'Kept raises a request in the customer’s JSM portal when every primary linked work item is Done.',
+      hold !== null && gapOn !== null
+        ? `The customer reported a gap on ${gapOn}. Kept does not ask again until the linked work is delivered again, or an Editor marks it ready.${editor && hold.gapNote !== null ? ` What the customer says is missing: “${hold.gapNote}”` : ''}`
+        : acceptance === 'Accepted'
+          ? `Confirmed by the ${c.customerName} contact${fulfilledOn === null ? '' : ` on ${formatDate(fulfilledOn)}`} in the JSM portal.`
+          : acceptance === 'Awaiting response'
+            ? `A request is waiting in the ${c.customerName} JSM portal.`
+            : acceptance === 'Gap reported'
+              ? 'The customer reported a gap. The promise is Active again.'
+              : recovery !== null
+                ? 'The acceptance request is not confirmed in the customer’s JSM portal yet. See the next step.'
+                : 'Kept raises a request in the customer’s JSM portal when every primary linked work item is Done.',
     contract: {
       contractDate: formatDate(c.dueDate),
       graceDays: c.graceDays,

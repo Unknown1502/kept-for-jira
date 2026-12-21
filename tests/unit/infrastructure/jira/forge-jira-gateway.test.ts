@@ -85,6 +85,23 @@ describe('forge jira gateway', () => {
     expect(del[1].method).toBe('DELETE');
   });
 
+  it('posts a comment as the app and marks it internal, so a portal customer never sees it (service desk)', async () => {
+    appRequest.mockResolvedValue(reply(201, { id: '9000' }));
+    const adf = { type: 'doc', version: 1, content: [] };
+    await createForgeJiraGateway().addComment('PLAT-12', adf);
+    expect(userRequest).not.toHaveBeenCalled();
+    const [route, init] = appRequest.mock.calls[0] as [
+      { value: string },
+      { method: string; body: string },
+    ];
+    expect(route.value).toBe('/rest/api/3/issue/PLAT-12/comment');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({
+      body: adf,
+      properties: [{ key: 'sd.public.comment', value: { internal: true } }],
+    });
+  });
+
   it('reads Retry-After, drops error bodies and tolerates an unreadable success body', async () => {
     appRequest.mockResolvedValueOnce(reply(429, { echo: 'secret' }, { 'retry-after': '7' }));
     const r = await createForgeJiraGateway().getVersion('app', '5');

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { notificationKind } from '../../../src/domain/forecast/notification-policy';
-import type { EvaluationStatus, UnknownReason } from '../../../src/domain/forecast/forecast.types';
+import type { EvaluationStatus } from '../../../src/domain/forecast/forecast.types';
 
 const ALL: EvaluationStatus[] = [
   'ON_TRACK',
@@ -22,7 +22,7 @@ describe('notification policy (the documented transition table)', () => {
     ['UNKNOWN', 'AT_RISK'],
     ['ON_TRACK', 'UNPLANNED'],
   ] as const)('%s -> %s is WORSENED', (from, to) => {
-    expect(notificationKind(from, to, null)).toBe('WORSENED');
+    expect(notificationKind(from, to)).toBe('WORSENED');
   });
 
   it.each([
@@ -31,50 +31,35 @@ describe('notification policy (the documented transition table)', () => {
     ['AT_RISK', 'DELIVERED'],
     ['UNPLANNED', 'ON_TRACK'],
   ] as const)('%s -> %s is RECOVERED', (from, to) => {
-    expect(notificationKind(from, to, null)).toBe('RECOVERED');
+    expect(notificationKind(from, to)).toBe('RECOVERED');
   });
 
-  it.each(['PERMISSION_DENIED', 'INSUFFICIENT_EVIDENCE', 'NO_LINKED_WORK'] as const)(
-    'a known status turning UNKNOWN because of %s notifies (needs a human)',
-    (reason) => {
-      expect(notificationKind('ON_TRACK', 'UNKNOWN', reason)).toBe('UNVERIFIED');
-    },
-  );
+  it('a change TO Unknown never posts a comment, from any status (ADR 0021)', () => {
+    // Whatever the reason (permission lost, no usable dates, no linked work, or a transient Jira
+    // failure): the ledger, Protection Center and detail page already say so and what to do.
+    for (const from of ALL.filter((s) => s !== 'UNKNOWN')) {
+      expect(notificationKind(from, 'UNKNOWN')).toBeNull();
+    }
+  });
 
-  it.each([
-    'FETCH_FAILED',
-    'RATE_LIMITED',
-    'STALE_DATA',
-    'MALFORMED_DATA',
-    'PARTIAL_DATA',
-  ] as UnknownReason[])(
-    'transient UNKNOWN (%s) never notifies: an outage must not page every owner',
-    (reason) => {
-      expect(notificationKind('ON_TRACK', 'UNKNOWN', reason)).toBeNull();
-      expect(notificationKind('AT_RISK', 'UNKNOWN', reason)).toBeNull();
-    },
-  );
-
-  it('UNKNOWN without a reason, and leaving UNKNOWN for a healthy status, are silent', () => {
-    expect(notificationKind('ON_TRACK', 'UNKNOWN', null)).toBeNull();
-    expect(notificationKind('UNKNOWN', 'ON_TRACK', null)).toBeNull();
-    expect(notificationKind('UNKNOWN', 'UNKNOWN', 'PERMISSION_DENIED')).toBeNull();
+  it('leaving UNKNOWN for a healthy status, or staying UNKNOWN, is silent', () => {
+    expect(notificationKind('ON_TRACK', 'UNKNOWN')).toBeNull();
+    expect(notificationKind('UNKNOWN', 'ON_TRACK')).toBeNull();
+    expect(notificationKind('UNKNOWN', 'UNKNOWN')).toBeNull();
   });
 
   it('no transition, no notification, for every status', () => {
-    for (const s of ALL) expect(notificationKind(s, s, 'PERMISSION_DENIED')).toBeNull();
+    for (const s of ALL) expect(notificationKind(s, s)).toBeNull();
   });
 
   it('ON_TRACK -> WATCH and WATCH -> ON_TRACK are silent (margin noise)', () => {
-    expect(notificationKind('ON_TRACK', 'WATCH', null)).toBeNull();
-    expect(notificationKind('WATCH', 'ON_TRACK', null)).toBeNull();
+    expect(notificationKind('ON_TRACK', 'WATCH')).toBeNull();
+    expect(notificationKind('WATCH', 'ON_TRACK')).toBeNull();
   });
 
   it('is total: every pair returns a defined answer without throwing', () => {
     for (const a of ALL)
       for (const b of ALL)
-        expect([null, 'WORSENED', 'UNVERIFIED', 'RECOVERED']).toContain(
-          notificationKind(a, b, null),
-        );
+        expect([null, 'WORSENED', 'RECOVERED']).toContain(notificationKind(a, b));
   });
 });

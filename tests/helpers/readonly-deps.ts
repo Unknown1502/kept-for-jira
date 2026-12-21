@@ -82,6 +82,7 @@ export function snapshot(world: FakeWorld): string {
     pendingSettingsAudit: world.pendingSettingsAudit,
     notifications: [...world.notifications.entries()],
     acceptances: [...world.acceptances.entries()],
+    claims: [...world.claims.entries()],
     settings: [...world.settings.entries()],
     sentNotifications: world.sentNotifications,
     properties: [...world.properties.entries()],

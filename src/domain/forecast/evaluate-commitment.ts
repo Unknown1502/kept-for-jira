@@ -1,4 +1,4 @@
-import { compareDateOnly, daysBetween, maxDateOnly } from '../shared/dates';
+﻿import { compareDateOnly, daysBetween, maxDateOnly } from '../shared/dates';
 import type { DateOnly } from '../shared/dates';
 import { inputsHash } from '../shared/hash';
 import { collectExplicitDrivers, explicitForecastDate } from './explicit-forecast';
@@ -31,6 +31,15 @@ const ISSUE_REASON_TO_UNKNOWN: Readonly<Record<IssueUnavailableReason, UnknownRe
 };
 
 /** Order-independent, fetch-time-independent view of the facts, so equal facts hash equally. */
+/**
+ * The resolution instant only matters to the gap hold (ADR 0022), never to a forecast, so it stays out
+ * of the inputs hash: a hash that moved with it would write a new evaluation for every issue.
+ */
+function withoutResolvedAt(issue: AvailableIssueFact): Omit<AvailableIssueFact, 'resolvedAt'> {
+  const { resolvedAt: _omitted, ...rest } = issue;
+  return rest;
+}
+
 function canonicalFacts(facts: DeliveryFacts): unknown {
   if (facts.outcome === 'UNAVAILABLE') return { outcome: facts.outcome, reason: facts.reason };
   const issues = [...facts.issues]
@@ -38,7 +47,7 @@ function canonicalFacts(facts: DeliveryFacts): unknown {
     .map((issue) =>
       issue.availability === 'OK'
         ? {
-            ...issue,
+            ...withoutResolvedAt(issue),
             fixVersions: [...issue.fixVersions].sort((a, b) => a.id.localeCompare(b.id)),
             openChildren: [...issue.openChildren]
               .sort((a, b) => a.issueKey.localeCompare(b.issueKey))

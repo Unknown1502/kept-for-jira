@@ -5,6 +5,8 @@ import type { IssueEvidence } from '../domain/forecast/evidence-quality';
 import type { EvaluationOutcome } from '../domain/forecast/evaluation-outcome';
 import type { DateOnly, IsoInstant } from '../domain/shared/dates';
 import type { IdGenerator } from '../domain/shared/ids';
+import type { NotConfigured } from './acceptance-config';
+import type { DispatchTicket } from './dispatch-ticket';
 
 /**
  * Ports: everything the application layer needs from the outside world. Forge SQL, Jira, JSM and
@@ -195,8 +197,67 @@ export interface NotificationLedger {
   ): Promise<readonly RecoverableNotification[]>;
 }
 
+/**
+ * `AWAITING_REDELIVERY` is the gap hold (ADR 0022): the cycle's acceptance row exists but no request
+ * may be raised until the work is delivered again. `ensureAcceptanceRequested` returns any state other
+ * than PENDING_REQUEST / REQUEST_FAILED untouched, so a held cycle can never create a request.
+ */
 export type AcceptanceState =
-  'PENDING_REQUEST' | 'REQUESTED' | 'CONFIRMED' | 'GAP_REPORTED' | 'REQUEST_FAILED';
+  | 'PENDING_REQUEST'
+  | 'REQUESTED'
+  | 'CONFIRMED'
+  | 'GAP_REPORTED'
+  | 'REQUEST_FAILED'
+  | 'AWAITING_REDELIVERY'
+  /** ADR 0023: a worker holds the claim; nothing has been sent. */
+  | 'REQUESTING'
+  /** ADR 0023: the fence passed and the create may have left. Never re-sent automatically. */
+  | 'REQUEST_DISPATCHED'
+  /** ADR 0023: JSM refused after dispatch (allow-listed class). Not created; an Editor retries. */
+  | 'REQUEST_REFUSED'
+  /** ADR 0023: the result is ambiguous. Looked up, never re-sent; an Editor resolves what a lookup cannot. */
+  | 'REQUEST_OUTCOME_UNKNOWN';
+
+/** Every acceptance state, one list for the SQL row reader and the activity counts. */
+export const ACCEPTANCE_STATE_LIST: readonly AcceptanceState[] = [
+  'PENDING_REQUEST',
+  'REQUESTED',
+  'CONFIRMED',
+  'GAP_REPORTED',
+  'REQUEST_FAILED',
+  'AWAITING_REDELIVERY',
+  'REQUESTING',
+  'REQUEST_DISPATCHED',
+  'REQUEST_REFUSED',
+  'REQUEST_OUTCOME_UNKNOWN',
+];
+
+/**
+ * A request may exist, or is about to. Delivery is never revoked and no new request is raised while a
+ * row is in one of these (ADR 0023).
+ */
+export const IN_FLIGHT_STATES: readonly AcceptanceState[] = [
+  'REQUESTING',
+  'REQUEST_DISPATCHED',
+  'REQUEST_OUTCOME_UNKNOWN',
+  'REQUEST_REFUSED',
+];
+
+/** The claim columns of an acceptance row (v014 to v017). Read only on the claim path. */
+export interface AcceptanceClaim {
+  readonly claimToken: string | null;
+  readonly claimExpiresAt: IsoInstant | null;
+  readonly attemptCount: number;
+  readonly requestMarker: string | null;
+}
+
+export type AcceptanceClaimResult = 'CLAIMED' | 'LOST' | 'MARKER_TAKEN';
+
+export interface CreatedRequest {
+  readonly requestKey: string;
+  readonly requestId: string;
+  readonly reporterAccountId: string;
+}
 
 export interface Acceptance {
   readonly id: string;
@@ -222,6 +283,89 @@ export interface AcceptanceRepository {
   getByRequestKey(requestKey: string): Promise<Acceptance | null>;
   /** Writes `next` only if the stored state equals `expectedState`. */
   update(next: Acceptance, expectedState: AcceptanceState): Promise<CasResult>;
+
+  // ---- ADR 0023: the claim path. Every method below is ONE conditional UPDATE; `true` means exactly
+  //      one row changed, `false` means nothing did and the caller must not act. None of them can
+  //      match an AWAITING_REDELIVERY row (invariant I4). ----
+  readClaim(id: string): Promise<AcceptanceClaim | null>;
+  /** PENDING_REQUEST or REQUEST_FAILED to REQUESTING with a fresh token and marker. */
+  claim(input: {
+    readonly id: string;
+    readonly token: string;
+    readonly marker: string;
+    readonly at: IsoInstant;
+    readonly leaseUntil: IsoInstant;
+  }): Promise<AcceptanceClaimResult>;
+  /** REQUESTING to REQUEST_DISPATCHED for the token holder whose lease is valid; counts the attempt. */
+  fence(input: {
+    readonly id: string;
+    readonly token: string;
+    readonly at: IsoInstant;
+    readonly leaseUntil: IsoInstant;
+  }): Promise<DispatchTicket | null>;
+  /** The request is known (created or adopted): from REQUEST_DISPATCHED or REQUEST_OUTCOME_UNKNOWN, by token. */
+  recordCreated(input: {
+    readonly id: string;
+    readonly token: string;
+    readonly request: CreatedRequest;
+    readonly at: IsoInstant;
+  }): Promise<boolean>;
+  /** Settings incomplete before the fence: REQUESTING to REQUEST_FAILED. No JSM call was made. */
+  recordPreflightFailed(input: {
+    readonly id: string;
+    readonly token: string;
+    readonly code: string;
+    readonly at: IsoInstant;
+  }): Promise<boolean>;
+  /** Refused after dispatch: REQUEST_DISPATCHED to REQUEST_REFUSED. */
+  recordRefused(input: {
+    readonly id: string;
+    readonly token: string;
+    readonly code: string;
+    readonly at: IsoInstant;
+  }): Promise<boolean>;
+  /** Ambiguous result: REQUEST_DISPATCHED to REQUEST_OUTCOME_UNKNOWN, by the owner. */
+  recordUnknown(input: {
+    readonly id: string;
+    readonly token: string;
+    readonly code: string;
+    readonly at: IsoInstant;
+  }): Promise<boolean>;
+  /** Reaper: an expired REQUEST_DISPATCHED to REQUEST_OUTCOME_UNKNOWN (token as read). */
+  expireDispatched(input: {
+    readonly id: string;
+    readonly tokenRead: string;
+    readonly at: IsoInstant;
+  }): Promise<boolean>;
+  /** Reaper: an expired REQUESTING (nothing was sent) back to PENDING_REQUEST (token as read). */
+  expireRequesting(input: {
+    readonly id: string;
+    readonly tokenRead: string;
+    readonly at: IsoInstant;
+  }): Promise<boolean>;
+  /**
+   * Editor: REQUEST_OUTCOME_UNKNOWN to PENDING_REQUEST. `markerRead` is the marker of the attempt the
+   * Editor's checks were made against: a decision made on attempt N can never apply to attempt N+1.
+   */
+  raiseNew(input: {
+    readonly id: string;
+    readonly markerRead: string;
+    readonly at: IsoInstant;
+  }): Promise<boolean>;
+  /** Editor: REQUEST_REFUSED to PENDING_REQUEST, for the attempt (marker) the Editor saw. */
+  retryRefused(input: {
+    readonly id: string;
+    readonly markerRead: string;
+    readonly at: IsoInstant;
+  }): Promise<boolean>;
+  /** The one worker that moves the throttle past `at` runs the lookup (REQUEST_OUTCOME_UNKNOWN only). */
+  takeReconcileGate(input: {
+    readonly id: string;
+    readonly at: IsoInstant;
+    readonly until: IsoInstant;
+  }): Promise<boolean>;
+  /** Rows whose lease has run out or whose outcome is unknown and due for a lookup (sweep). */
+  listReconcilable(at: IsoInstant, limit: number): Promise<readonly Acceptance[]>;
 }
 
 export interface SettingsRepository {
@@ -392,9 +536,9 @@ export interface IssueSearch {
 export interface OwnerNotification {
   /** Deterministic idempotency key of this transition; also the marker found by reconciliation. */
   readonly notificationKey: string;
-  readonly kind: 'WORSENED' | 'UNVERIFIED' | 'RECOVERED';
+  readonly kind: 'WORSENED' | 'RECOVERED';
   readonly customerName: string;
-  /** Short handle (K-XXXXXXXX), never an ARR value. */
+  /** The C-### handle shown in the ledger (K-XXXXXXXX only for rows without one), never an ARR value. */
   readonly reference: string;
   readonly commitmentId: string;
   readonly ownerAccountId: string;
@@ -473,15 +617,65 @@ export interface JsmDirectory {
   >;
 }
 
+/** What the create call returned, classified by an allow-list (ADR 0023): anything else is UNKNOWN. */
+export type CreateOutcome =
+  | ({ readonly kind: 'CREATED' } & CreatedRequest)
+  | { readonly kind: 'REFUSED'; readonly status: number; readonly code: string }
+  | { readonly kind: 'UNKNOWN'; readonly code: string };
+
+/** A request as Jira reports it, before the strict adoption predicate is applied. */
+export interface RequestCandidate {
+  readonly requestKey: string;
+  readonly requestId: string;
+  readonly summary: string;
+  readonly reporterAccountId: string | null;
+  /** The creator is a Forge app (Kept raised it), not a person. */
+  readonly creatorIsApp: boolean;
+  readonly createdAt: IsoInstant | null;
+}
+
+export type LookupOutcome =
+  | { readonly kind: 'FOUND'; readonly candidates: readonly RequestCandidate[] }
+  | { readonly kind: 'FAILED'; readonly code: string };
+
+export type ReadRequestOutcome =
+  | { readonly kind: 'FOUND'; readonly candidate: RequestCandidate }
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'FAILED'; readonly code: string };
+
 export interface AcceptanceGateway {
+  /** Are the JSM settings complete for this customer? No HTTP call, so no request can exist yet. */
+  preflight(input: {
+    readonly customerKey: string;
+  }): Promise<{ readonly ok: true } | { readonly ok: false; readonly missing: NotConfigured }>;
   /**
-   * Creates the JSM request on behalf of the mapped customer and returns its reporter. Must be
-   * idempotent on (commitmentId, deliveryCycle): if a request for that pair already exists it is
-   * returned instead of creating a second one (a crash can follow creation, before we record it).
+   * Sends the one create. Needs a ticket from the fence, so only the winner of the claim can reach
+   * it. Never throws for an HTTP or network outcome: it classifies. Not idempotent and not retried,
+   * except an in-call re-send after HTTP 429 (a request rejected before it was processed).
    */
-  createRequest(
-    input: AcceptanceRequestInput,
-  ): Promise<{ requestKey: string; requestId: string; reporterAccountId: string }>;
+  dispatch(
+    ticket: DispatchTicket,
+    input: AcceptanceRequestInput & { readonly marker: string },
+  ): Promise<CreateOutcome>;
+  /** JQL lookup of requests carrying this marker. Search is an index: an empty answer proves nothing. */
+  lookup(input: {
+    readonly marker: string;
+    readonly deliveryCycle: number;
+  }): Promise<LookupOutcome>;
+  /** One request by key, to verify an Editor's link. */
+  readRequest(requestKey: string): Promise<ReadRequestOutcome>;
+}
+
+/** Twelve uppercase hexadecimal characters from a cryptographically secure source. */
+export type MarkerSource = () => string;
+
+/**
+ * Whether the schema the dispatch path needs is fully applied (ADR 0023, v014 to v018). v018 (the
+ * unique marker index) is mandatory: while this is false nothing is claimed or sent, and there is no
+ * application-only fallback.
+ */
+export interface SchemaReadiness {
+  dispatchReady(): Promise<boolean>;
 }
 
 export interface RecomputeQueue {
@@ -589,6 +783,8 @@ export interface Deps {
   readonly notifier: OwnerNotifier;
   readonly issueProperties: IssuePropertyWriter;
   readonly acceptanceGateway: AcceptanceGateway;
+  readonly markers: MarkerSource;
+  readonly schema: SchemaReadiness;
   readonly queue: RecomputeQueue;
   readonly inbox: EventInbox;
   readonly propertySync: PropertySyncQueue;
@@ -627,6 +823,10 @@ export interface AcceptanceActivity {
   readonly confirmed: number;
   readonly gapReported: number;
   readonly requestFailed: number;
+  /** ADR 0023: rows an Editor must resolve (outcome unknown, or refused after dispatch). */
+  readonly needsEditor: number;
+  /** ADR 0023: rows currently claimed or dispatched. */
+  readonly inFlight: number;
   readonly lastDecisionAt: IsoInstant | null;
 }
 

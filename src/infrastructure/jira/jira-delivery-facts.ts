@@ -98,12 +98,14 @@ export function createJiraDeliveryFacts(options: {
       const statusName = asRecord(fields['status'])?.['name'];
 
       let resolutionDate: DateOnly | null = null;
+      let resolvedAt: IsoInstant | null = null;
       const resolved = fields['resolutiondate'];
       if (typeof resolved === 'string') {
         const instant = jiraTimestampToInstant(resolved);
         const day = instant === null ? null : toDateOnlyInZone(instant, options.timeZone);
         if (!day?.ok) throw new Unavailable('FETCH_FAILED');
         resolutionDate = day.value;
+        resolvedAt = instant;
       } else if (resolved !== null && resolved !== undefined) {
         throw new Unavailable('FETCH_FAILED');
       }
@@ -123,6 +125,7 @@ export function createJiraDeliveryFacts(options: {
         isDone,
         statusName: typeof statusName === 'string' && statusName.length <= 100 ? statusName : null,
         resolutionDate,
+        resolvedAt,
         dueDate: optionalDate(fields, 'duedate'),
         fixVersions,
         openChildCount: open.length,

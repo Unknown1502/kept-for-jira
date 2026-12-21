@@ -17,8 +17,14 @@ export const AUDIT_EVENT_TYPES = [
   'CUSTOMER_CONFIRMED',
   'ALTERNATIVE_CONFIRMATION',
   'GAP_REPORTED',
+  /** A gap hold ended: the work was delivered again, or an editor marked it ready (ADR 0022). */
+  'GAP_HOLD_RELEASED',
   'ACCEPTANCE_REQUESTED',
   'ACCEPTANCE_REQUEST_FAILED',
+  /** ADR 0023: the create's result is ambiguous (timeout, 5xx, lease expiry, several matches). */
+  'ACCEPTANCE_OUTCOME_UNKNOWN',
+  /** ADR 0023: an Editor linked a request, raised a new one or retried; or a late result was recorded. */
+  'ACCEPTANCE_RECONCILED',
   'NOTIFICATION_FAILED',
   'OWNER_NOTIFIED',
   'LINK_ADDED',

@@ -399,6 +399,18 @@ describe('explainability and reproducibility', () => {
     expect(h(base)).not.toBe(h(same, {}, '2026-06-02'));
   });
 
+  it('inputs_hash ignores the exact resolution instant, which only the gap hold reads (ADR 0022)', () => {
+    const done = (resolvedAt?: string) =>
+      doneIssue('2026-12-19', {
+        issueId: '1',
+        issueKey: 'KEPT-1',
+        ...(resolvedAt === undefined ? {} : { resolvedAt }),
+      });
+    const h = (i: ReturnType<typeof done>) => evaluate(facts([i])).inputsHash;
+    expect(h(done())).toBe(h(done('2026-12-19T08:35:09.000Z')));
+    expect(h(done('2026-12-19T08:35:09.000Z'))).toBe(h(done('2026-12-19T23:59:59.000Z')));
+  });
+
   it('inputs_hash does not depend on the order issues are returned in', () => {
     const one = issue({ issueId: '1', issueKey: 'KEPT-1', dueDate: '2026-08-01' });
     const two = issue({ issueId: '2', issueKey: 'KEPT-2', dueDate: '2026-08-05' });

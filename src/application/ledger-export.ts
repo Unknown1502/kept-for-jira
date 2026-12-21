@@ -28,6 +28,13 @@ export function toCsv(rows: readonly (readonly string[])[]): string {
   return rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
 
+/**
+ * The owner column exists only in an editor's file: the id is what the CSV import reads back to set
+ * an owner, and only editors can import. A viewer sees owners by name in the ledger and has no use
+ * for the raw account id.
+ */
+const OWNER_COLUMN = 'Owner account id';
+
 const BASE_HEADER = [
   'Reference',
   'Customer',
@@ -38,7 +45,6 @@ const BASE_HEADER = [
   'Forecast date',
   'Slack days',
   'Last evaluated',
-  'Owner account id',
   'Consequence',
   'Linked issues',
 ] as const;
@@ -62,8 +68,8 @@ function arrDecimal(minor: number, currency: string): string {
 
 /**
  * READ ONLY. Every commitment matching the ledger's own filters, in the ledger's own order. The ARR
- * column exists only when the server says the caller is an editor; a viewer's file has no such
- * column at all. Description, source reference and customer organisation are never exported.
+ * column and the owner account id column exist only when the server says the caller is an editor; a
+ * viewer's file has neither. Description, source reference and customer organisation are never exported.
  */
 export async function exportLedgerCsv(
   deps: Deps,
@@ -72,7 +78,9 @@ export async function exportLedgerCsv(
 ): Promise<Result<LedgerExport>> {
   const sel = await selectLedgerRows(deps, caller, query);
   const rows = sel.rows.slice(0, EXPORT_MAX_ROWS);
-  const header: string[] = [...BASE_HEADER, ...(sel.editor ? [`ARR (${sel.currency})`] : [])];
+  const header: string[] = sel.editor
+    ? [...BASE_HEADER.slice(0, 9), OWNER_COLUMN, ...BASE_HEADER.slice(9), `ARR (${sel.currency})`]
+    : [...BASE_HEADER];
   const body = rows.map((r) => {
     const l = sel.byId.get(r.id);
     const c = l?.commitment;
@@ -98,7 +106,7 @@ export async function exportLedgerCsv(
         ? String(l.latest.slackDays)
         : '',
       l?.latest == null ? '' : dayOf(l.latest.computedAt, sel.timeZone),
-      c?.ownerAccountId ?? '',
+      ...(sel.editor ? [c?.ownerAccountId ?? ''] : []),
       c?.consequence ?? '',
       (l?.links ?? []).map((k) => k.issueKey).join(' '),
     ];

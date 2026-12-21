@@ -1,3 +1,5 @@
+import { migrationRunner } from '@forge/sql';
+
 import { createJiraAuthorizer } from '../infrastructure/jira/jira-authorizer';
 import { createForgeJiraGateway } from '../infrastructure/jira/forge-jira-gateway';
 import { createForgeJiraIdentity } from '../infrastructure/jira/forge-jira-identity';
@@ -25,7 +27,9 @@ import {
   SqlSettingsRepository,
 } from '../infrastructure/forge-sql/ledger-repositories';
 import { SqlAutomationActivity } from '../infrastructure/forge-sql/automation-activity';
+import { createSchemaReadiness } from '../infrastructure/forge-sql/schema-readiness';
 import { createForgeSqlExecutor } from '../infrastructure/forge-sql/sql-executor';
+import { createMarkerSource } from '../infrastructure/random-marker';
 import type { SqlExecutor } from '../infrastructure/forge-sql/sql-executor';
 import { createForgeJsmGateway } from '../infrastructure/jsm/forge-jsm-gateway';
 import { createJsmAcceptanceGateway } from '../infrastructure/jsm/jsm-acceptance';
@@ -169,10 +173,13 @@ export async function createDeps(options: DepsOptions): Promise<Deps> {
           }),
     acceptanceGateway: createJsmAcceptanceGateway({
       jsm: jsmGateway,
+      jira: gateway,
       settings,
       sleep: realSleep,
       logger,
     }),
+    markers: createMarkerSource(),
+    schema: createSchemaReadiness(migrationRunner),
     queue: createForgeRecomputeQueue(),
     inbox: new SqlEventInbox(executor),
     propertySync: new SqlPropertySyncQueue(executor),

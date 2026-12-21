@@ -8,7 +8,6 @@ import {
   listServiceDesks,
 } from '../../../src/application/acceptance-setup';
 import { getSettings, updateSettings } from '../../../src/application/settings-service';
-import { AcceptanceNotConfiguredError } from '../../../src/application/acceptance-config';
 import { activeLinkedCommitment, ADMIN, EDITOR, VIEWER } from '../../helpers/scenario';
 
 describe('acceptance setup is for Jira administrators only', () => {
@@ -90,13 +89,51 @@ describe('acceptance setup state', () => {
   });
 });
 
-describe('a missing acceptance setup is recorded, not hidden', () => {
-  it('marks the request failed with the exact missing piece and audits it', async () => {
+describe('a JSM refusal is recorded with its status and a closed code, nothing else', () => {
+  async function loadedCommitment() {
     const { world, commitment } = await activeLinkedCommitment();
     const loaded = await world.deps.commitments.getById(commitment.id);
     if (loaded === null) throw new Error('missing commitment');
-    world.deps.acceptanceGateway.createRequest = () =>
-      Promise.reject(new AcceptanceNotConfiguredError('CUSTOMER_CONTACT'));
+    return { world, loaded };
+  }
+
+  it('an authoritative refusal is REQUEST_REFUSED with HTTP_<status>, logged without any body', async () => {
+    const { world, loaded } = await loadedCommitment();
+    world.behaviour.dispatch = () => ({ kind: 'REFUSE', status: 403 });
+    const r = await ensureAcceptanceRequested(world.deps, loaded, null, 'corr-2');
+    expect(r.ok).toBe(true);
+    const row = await world.deps.acceptances.getByCommitmentCycle(loaded.id, loaded.deliveryCycle);
+    expect(row).toMatchObject({ state: 'REQUEST_REFUSED', lastErrorCode: 'HTTP_403' });
+    const failed = world.logs.find((l) => l.event === 'acceptance.request_failed');
+    expect(failed?.fields).toMatchObject({
+      code: 'HTTP_403',
+      phase: 'POST_DISPATCH',
+      httpStatus: 403,
+    });
+    expect(JSON.stringify(failed?.fields)).not.toMatch(/message|stack/i);
+    expect(world.gatewayCalls).toHaveLength(1);
+  });
+
+  it('an unexpected error from the gateway is an UNKNOWN outcome, never a retryable failure, and never logs its message', async () => {
+    const { world, loaded } = await loadedCommitment();
+    world.deps.acceptanceGateway.dispatch = () => Promise.reject(new Error('boom ada@example.com'));
+    const r = await ensureAcceptanceRequested(world.deps, loaded, null, 'corr-3');
+    expect(r.ok).toBe(true);
+    const row = await world.deps.acceptances.getByCommitmentCycle(loaded.id, loaded.deliveryCycle);
+    expect(row).toMatchObject({ state: 'REQUEST_OUTCOME_UNKNOWN', lastErrorCode: 'GATEWAY_ERROR' });
+    const unknown = world.logs.find((l) => l.event === 'acceptance.outcome_unknown');
+    expect(unknown?.fields).toMatchObject({ code: 'GATEWAY_ERROR' });
+    expect(JSON.stringify(world.logs)).not.toContain('ada@');
+    expect(JSON.stringify(world.audit)).not.toContain('ada@');
+  });
+});
+
+describe('a missing acceptance setup is recorded, not hidden', () => {
+  it('marks the request failed with the exact missing piece, audits it, and sends nothing', async () => {
+    const { world, commitment } = await activeLinkedCommitment();
+    const loaded = await world.deps.commitments.getById(commitment.id);
+    if (loaded === null) throw new Error('missing commitment');
+    world.behaviour.preflightMissing = 'CUSTOMER_CONTACT';
     const r = await ensureAcceptanceRequested(world.deps, loaded, null, 'corr-1');
     expect(r.ok).toBe(false);
     const row = await world.deps.acceptances.getByCommitmentCycle(loaded.id, loaded.deliveryCycle);
@@ -107,5 +144,6 @@ describe('a missing acceptance setup is recorded, not hidden', () => {
     expect(world.audit.find((a) => a.type === 'ACCEPTANCE_REQUEST_FAILED')?.afterJson).toContain(
       'NOT_CONFIGURED_CUSTOMER_CONTACT',
     );
+    expect(world.gatewayCalls).toHaveLength(0);
   });
 });

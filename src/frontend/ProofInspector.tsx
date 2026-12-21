@@ -12,7 +12,8 @@ import { riskDisplay } from '../application/presentation/status';
 import { ActionDialog } from './ActionDialog';
 import type { ActionKind } from './ActionDialog';
 import { callApi } from './api';
-import { allowedActions } from './detail-view-model';
+import { OwnerName } from './DetailParts';
+import { allowedActions, auditMeta } from './detail-view-model';
 import { evidenceLines, jiraChipValue, QUICK_SHIFTS, riskChipValue } from './horizon-view';
 import { clampDelay, delayLabel, MAX_SLIDER_DAYS } from './issue-view-model';
 import { Btn, ErrorBanner, JiraLink, Loading, Pill, RiskPill } from './ui';
@@ -233,6 +234,22 @@ function WhatIf({ id, hasWork }: { id: string; hasWork: boolean }): ReactNode {
   );
 }
 
+/** "date · who · source", the person by display name and never by account id. */
+function AuditMeta({ entry }: { entry: TimelineEntry }): ReactNode {
+  const m = auditMeta(entry);
+  return (
+    <div className="muted sm">
+      {m.accountId === null ? null : (
+        <>
+          <OwnerName accountId={m.accountId} />
+          {' · '}
+        </>
+      )}
+      {m.text}
+    </div>
+  );
+}
+
 // ---- 6. Immutable audit trail ----------------------------------------------------------------------
 function AuditTrail({ entries }: { entries: readonly TimelineEntry[] }): ReactNode {
   // Newest first; the full, oldest-first history is on the dossier.
@@ -245,7 +262,7 @@ function AuditTrail({ entries }: { entries: readonly TimelineEntry[] }): ReactNo
           <li key={e.key}>
             <div>
               <div className="sm">{e.title}</div>
-              <div className="muted sm">{`${e.when} · ${e.actor} · ${e.provenance}`}</div>
+              <AuditMeta entry={e} />
             </div>
           </li>
         ))}
@@ -281,6 +298,8 @@ export function ProofInspector({ row, isEditor, onOpenDossier, onChanged }: Prop
   );
   const [dialog, setDialog] = useState<ActionKind | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // Bumped after a renegotiation or waiver so the evidence and drift sections reload too.
+  const [revision, setRevision] = useState(0);
   const v = model.data;
   const detail = editor.data;
   const canAct = isEditor && (v?.canEdit ?? false);
@@ -314,11 +333,11 @@ export function ProofInspector({ row, isEditor, onOpenDossier, onChanged }: Prop
         </Section>
 
         <Section title="Evidence quality">
-          <EvidenceQualityBody id={row.id} />
+          <EvidenceQualityBody id={row.id} revision={revision} />
         </Section>
 
         <Section title="Forecast drift">
-          <ForecastDriftBody id={row.id} />
+          <ForecastDriftBody id={row.id} revision={revision} />
         </Section>
 
         <Section title="Shared Jira issue blast radius">
@@ -399,6 +418,7 @@ export function ProofInspector({ row, isEditor, onOpenDossier, onChanged }: Prop
             setNotice(message);
             model.reload();
             editor.reload();
+            setRevision((r) => r + 1);
             onChanged();
           }}
         />

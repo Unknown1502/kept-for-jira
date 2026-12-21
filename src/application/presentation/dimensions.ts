@@ -5,6 +5,7 @@
  */
 import type { Commitment } from '../../domain/commitments/commitment.entity';
 import type { DeliveryFacts } from '../../domain/forecast/forecast.types';
+import { readGapHold } from '../gap-hold';
 import type { Deps, CommitmentLink } from '../ports';
 import { ACCEPTANCE } from './commitment-view';
 import type { AcceptanceLabel } from './status';
@@ -20,11 +21,25 @@ export interface JiraChip {
  * any other lifecycle is "Not requested" without a read.
  */
 export async function acceptanceFor(deps: Deps, c: Commitment): Promise<AcceptanceLabel> {
+  // An ACTIVE promise in a later cycle may be held after a customer's gap report (ADR 0022).
+  if (c.lifecycleState === 'ACTIVE') {
+    return (await readGapHold(deps, c)) === null ? 'Not requested' : 'Gap reported';
+  }
   if (c.lifecycleState !== 'DELIVERED_PENDING_ACCEPTANCE' && c.lifecycleState !== 'FULFILLED') {
     return 'Not requested';
   }
   const row = await deps.acceptances.getByCommitmentCycle(c.id, c.deliveryCycle);
   return row === null ? 'Not requested' : (ACCEPTANCE[row.state] ?? 'Not requested');
+}
+
+/**
+ * True when the stored JSM request is unknown or refused (ADR 0023): Kept sends nothing more by
+ * itself and an Editor must decide. Reads only.
+ */
+export async function acceptanceNeedsEditor(deps: Deps, c: Commitment): Promise<boolean> {
+  if (c.lifecycleState !== 'DELIVERED_PENDING_ACCEPTANCE') return false;
+  const row = await deps.acceptances.getByCommitmentCycle(c.id, c.deliveryCycle);
+  return row?.state === 'REQUEST_OUTCOME_UNKNOWN' || row?.state === 'REQUEST_REFUSED';
 }
 
 /** Issue key to Jira's own status word, from facts already read. Unreadable issues are left out. */

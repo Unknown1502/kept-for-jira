@@ -191,7 +191,12 @@ export function NextStep({
             <JiraLink issueKey={step.issueKey} />
           </div>
         ) : null}
-        {canAct && (step.kind === 'activate' || step.kind === 'renegotiate') ? (
+        {canAct &&
+        (step.kind === 'activate' ||
+          step.kind === 'renegotiate' ||
+          step.kind === 'mark-ready' ||
+          step.kind === 'resolve-request' ||
+          step.kind === 'retry-request') ? (
           <div>
             <Btn disabled={busy} onClick={onRun}>
               {step.label}

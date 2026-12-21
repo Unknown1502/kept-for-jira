@@ -200,4 +200,35 @@ export const MIGRATIONS: readonly MigrationDefinition[] = [
     name: 'v013_add_commitment_reference',
     statement: 'ALTER TABLE commitment ADD COLUMN IF NOT EXISTS reference VARCHAR(16) NULL',
   },
+  // ---- ADR 0023 (J3): claim, fence and unknown outcome of the JSM acceptance request. ----
+  // Additive and idempotent. Existing rows keep NULL / 0 and mean what they meant. Old builds use
+  // explicit column lists, so they never read or write these. Owner-approved exactly as written.
+  {
+    // The fence token of the worker that holds the claim (a UUID from the injected id source).
+    name: 'v014_add_acceptance_claim_token',
+    statement: 'ALTER TABLE acceptance ADD COLUMN IF NOT EXISTS claim_token CHAR(36) NULL',
+  },
+  {
+    // Owner lease while REQUESTING / REQUEST_DISPATCHED; reconcile throttle while the outcome is unknown.
+    name: 'v015_add_acceptance_claim_expires',
+    statement: 'ALTER TABLE acceptance ADD COLUMN IF NOT EXISTS claim_expires_at DATETIME(3) NULL',
+  },
+  {
+    // Number of dispatch fences passed (incremented at the fence, not at the claim).
+    name: 'v016_add_acceptance_attempt_count',
+    statement:
+      'ALTER TABLE acceptance ADD COLUMN IF NOT EXISTS attempt_count INT NOT NULL DEFAULT 0',
+  },
+  {
+    // The 12-hex marker of the current attempt (customer-visible identifier, never a credential).
+    name: 'v017_add_acceptance_request_marker',
+    statement: 'ALTER TABLE acceptance ADD COLUMN IF NOT EXISTS request_marker CHAR(12) NULL',
+  },
+  {
+    // Mandatory for dispatch (owner decision): uniqueness is a database fact. If this does not apply,
+    // the dispatch path stays unavailable (see schema-readiness); there is no application-only fallback.
+    name: 'v018_unique_acceptance_request_marker',
+    statement:
+      'CREATE UNIQUE INDEX IF NOT EXISTS uq_acceptance_marker ON acceptance (request_marker)',
+  },
 ];

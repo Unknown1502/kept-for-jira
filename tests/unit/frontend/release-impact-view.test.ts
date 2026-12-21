@@ -1,9 +1,13 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import type { ReleaseImpactRow } from '../../../src/application/release-impact';
 import {
   deltaChangeText,
   previewProblems,
+  RELEASE_IMPACT_DENIED_HINT,
   rowFlags,
   statTiles,
 } from '../../../src/frontend/release-impact-view';
@@ -183,5 +187,21 @@ describe('statTiles', () => {
       label: 'Could not be evaluated',
       value: 2,
     });
+  });
+});
+
+describe('a Viewer is told why Release impact is closed (D5)', () => {
+  it('names who can use it and what to do', () => {
+    expect(RELEASE_IMPACT_DENIED_HINT).toMatch(/Commitment Editors/);
+    expect(RELEASE_IMPACT_DENIED_HINT).toMatch(/ask/i);
+  });
+
+  it('every error banner on the screen carries the hint, and the banner shows it when denied', () => {
+    const src = (f: string) => readFileSync(join(__dirname, '../../../src/frontend', f), 'utf8');
+    const screen = src('ReleaseImpactView.tsx');
+    const banners = screen.match(/<ErrorBanner[\s\S]*?\/>/g) ?? [];
+    expect(banners.length).toBeGreaterThanOrEqual(3);
+    for (const b of banners) expect(b).toContain('deniedHint={RELEASE_IMPACT_DENIED_HINT}');
+    expect(src('ui.tsx')).toMatch(/deniedHint/);
   });
 });

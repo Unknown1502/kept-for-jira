@@ -1,41 +1,30 @@
-import type { EvaluationStatus, UnknownReason } from './forecast.types';
+import type { EvaluationStatus } from './forecast.types';
 
 /**
- * Which status transitions are announced to the owner (ADR 0009). Pure and total.
+ * Which status transitions are announced to the owner as a Jira comment (ADR 0009, narrowed by
+ * ADR 0021). Pure and total.
  *
- *  WORSENED    -> AT_RISK, BREACHED or UNPLANNED, from any other status
- *  UNVERIFIED  -> UNKNOWN, from a known status, but ONLY when the cause needs a human
- *                 (permission lost, no usable dates, no linked work). Transient Jira trouble
- *                 (fetch failed, rate limited, stale, partial, malformed) never notifies: an
- *                 outage must not page every owner, and the status heals by itself.
- *  RECOVERED   -> ON_TRACK, WATCH or DELIVERED, from AT_RISK, BREACHED or UNPLANNED
- *  (none)      -> everything else, including ON_TRACK -> WATCH, UNKNOWN -> anything and a
- *                 repeated evaluation with no transition.
+ *  WORSENED   -> AT_RISK, BREACHED or UNPLANNED, from any other status
+ *  RECOVERED  -> ON_TRACK, WATCH or DELIVERED, from AT_RISK, BREACHED or UNPLANNED
+ *  (none)     -> everything else, including every change TO Unknown (whatever the reason),
+ *                ON_TRACK -> WATCH, UNKNOWN -> anything but a recovery, and a repeated
+ *                evaluation with no transition.
+ *
+ * Unknown is "Kept cannot tell", not news about the promise: the ledger, the Protection Center and
+ * the detail page already say so and what to do. A Jira comment for it is unsolicited, and it is
+ * usually caused by the very edit the person just made to the issue.
  */
-export type NotificationKind = 'WORSENED' | 'UNVERIFIED' | 'RECOVERED';
+export type NotificationKind = 'WORSENED' | 'RECOVERED';
 
 const WORSENED: readonly EvaluationStatus[] = ['AT_RISK', 'BREACHED', 'UNPLANNED'];
 const RECOVERED: readonly EvaluationStatus[] = ['ON_TRACK', 'WATCH', 'DELIVERED'];
-const HUMAN_ACTION_UNKNOWN: readonly UnknownReason[] = [
-  'PERMISSION_DENIED',
-  'INSUFFICIENT_EVIDENCE',
-  'NO_LINKED_WORK',
-];
 
 export function notificationKind(
   from: EvaluationStatus,
   to: EvaluationStatus,
-  unknownReason: UnknownReason | null,
 ): NotificationKind | null {
   if (from === to) return null;
   if (WORSENED.includes(to)) return 'WORSENED';
-  if (to === 'UNKNOWN') {
-    return from !== 'UNKNOWN' &&
-      unknownReason !== null &&
-      HUMAN_ACTION_UNKNOWN.includes(unknownReason)
-      ? 'UNVERIFIED'
-      : null;
-  }
   if (RECOVERED.includes(to) && WORSENED.includes(from)) return 'RECOVERED';
   return null;
 }

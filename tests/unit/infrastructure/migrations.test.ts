@@ -42,25 +42,66 @@ const SHIPPED: readonly (readonly [string, string])[] = [
 
 describe('migration definitions (static DDL contract)', () => {
   it('create exactly the product tables, in order', () => {
-    const tables = MIGRATIONS.filter((m) => m.statement.startsWith('CREATE')).map(
+    const tables = MIGRATIONS.filter((m) => m.statement.startsWith('CREATE TABLE')).map(
       (m) => /^CREATE TABLE IF NOT EXISTS (\w+) \(/.exec(m.statement)?.[1],
     );
     expect(tables).toEqual(EXPECTED_TABLES);
   });
 
   it('only extend tables with additive, idempotent ADD COLUMN IF NOT EXISTS (never destructive)', () => {
-    const others = MIGRATIONS.filter((m) => !m.statement.startsWith('CREATE'));
+    const others = MIGRATIONS.filter((m) => !m.statement.startsWith('CREATE TABLE'));
     expect(others.map((m) => m.name)).toEqual([
       'v008_add_commitment_pending_audit',
       'v009_add_notification_payload',
       'v012_add_commitment_arr_recorded',
       'v013_add_commitment_reference',
+      'v014_add_acceptance_claim_token',
+      'v015_add_acceptance_claim_expires',
+      'v016_add_acceptance_attempt_count',
+      'v017_add_acceptance_request_marker',
+      'v018_unique_acceptance_request_marker',
     ]);
+    // The guard allows exactly three shapes: a nullable added column, the one defaulted counter that
+    // ADR 0023 approved (D9), and the one unique index ADR 0023 approved (v018). Nothing else.
+    const NULLABLE = /^ALTER TABLE \w+ ADD COLUMN IF NOT EXISTS \w+ [A-Z0-9()]+ NULL$/;
+    const COUNTER =
+      /^ALTER TABLE acceptance ADD COLUMN IF NOT EXISTS attempt_count INT NOT NULL DEFAULT 0$/;
+    const MARKER_INDEX =
+      /^CREATE UNIQUE INDEX IF NOT EXISTS uq_acceptance_marker ON acceptance \(request_marker\)$/;
     for (const m of others) {
-      expect(m.statement).toMatch(
-        /^ALTER TABLE \w+ ADD COLUMN IF NOT EXISTS \w+ [A-Z0-9()]+ NULL$/,
-      );
+      const allowed =
+        NULLABLE.test(m.statement) || COUNTER.test(m.statement) || MARKER_INDEX.test(m.statement);
+      expect(allowed, m.name).toBe(true);
     }
+  });
+
+  it('adds exactly the approved J3 schema, in order, with the exact statements (ADR 0023)', () => {
+    const j3 = MIGRATIONS.slice(MIGRATIONS.findIndex((m) => m.name.startsWith('v014_')));
+    expect(j3).toEqual([
+      {
+        name: 'v014_add_acceptance_claim_token',
+        statement: 'ALTER TABLE acceptance ADD COLUMN IF NOT EXISTS claim_token CHAR(36) NULL',
+      },
+      {
+        name: 'v015_add_acceptance_claim_expires',
+        statement:
+          'ALTER TABLE acceptance ADD COLUMN IF NOT EXISTS claim_expires_at DATETIME(3) NULL',
+      },
+      {
+        name: 'v016_add_acceptance_attempt_count',
+        statement:
+          'ALTER TABLE acceptance ADD COLUMN IF NOT EXISTS attempt_count INT NOT NULL DEFAULT 0',
+      },
+      {
+        name: 'v017_add_acceptance_request_marker',
+        statement: 'ALTER TABLE acceptance ADD COLUMN IF NOT EXISTS request_marker CHAR(12) NULL',
+      },
+      {
+        name: 'v018_unique_acceptance_request_marker',
+        statement:
+          'CREATE UNIQUE INDEX IF NOT EXISTS uq_acceptance_marker ON acceptance (request_marker)',
+      },
+    ]);
   });
 
   it('never edits a shipped migration (v001-v008 are byte-identical to what was committed)', () => {
@@ -100,7 +141,7 @@ describe('migration definitions (static DDL contract)', () => {
   });
 
   it('declares a primary key on every table', () => {
-    for (const m of MIGRATIONS.filter((x) => x.statement.startsWith('CREATE'))) {
+    for (const m of MIGRATIONS.filter((x) => x.statement.startsWith('CREATE TABLE'))) {
       expect(m.statement).toMatch(/PRIMARY KEY/);
     }
   });
@@ -150,6 +191,52 @@ class FakeRunner implements MigrationRunnerLike {
 
 describe('runMigrations', () => {
   const fast = { sleep: () => Promise.resolve() };
+
+  it('a failing v018 leaves v014 to v017 applied, keeps failing loudly, and a later run applies only v018 (fail-closed dispatch)', async () => {
+    /** Applies migrations in order and stops at the first one that throws, like the platform runner. */
+    class OrderedRunner implements MigrationRunnerLike {
+      readonly queued = new Map<string, string>();
+      readonly applied: string[] = [];
+      broken: string | null = 'v018_unique_acceptance_request_marker';
+      enqueue(name: string, statement: string): MigrationRunnerLike {
+        if (!this.queued.has(name)) this.queued.set(name, statement);
+        return this;
+      }
+      run(): Promise<string[]> {
+        const fresh: string[] = [];
+        for (const name of this.queued.keys()) {
+          if (this.applied.includes(name)) continue;
+          if (name === this.broken) return Promise.reject(new Error('index unsupported'));
+          this.applied.push(name);
+          fresh.push(name);
+        }
+        return Promise.resolve(fresh);
+      }
+    }
+    const runner = new OrderedRunner();
+    let clock = 0;
+    await expect(
+      runMigrations(runner, {
+        deadlineMs: 6_000,
+        backoffMs: 2_000,
+        now: () => clock,
+        sleep: (ms) => {
+          clock += ms;
+          return Promise.resolve();
+        },
+      }),
+    ).rejects.toThrow('index unsupported');
+    expect(runner.applied.slice(-4)).toEqual([
+      'v014_add_acceptance_claim_token',
+      'v015_add_acceptance_claim_expires',
+      'v016_add_acceptance_attempt_count',
+      'v017_add_acceptance_request_marker',
+    ]);
+    expect(runner.applied).not.toContain('v018_unique_acceptance_request_marker');
+    runner.broken = null;
+    expect(await runMigrations(runner, fast)).toEqual(['v018_unique_acceptance_request_marker']);
+    expect(await runMigrations(runner, fast)).toEqual([]);
+  });
 
   it('enqueues every migration and applies them all on first run', async () => {
     const runner = new FakeRunner();

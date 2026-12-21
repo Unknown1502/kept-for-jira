@@ -38,6 +38,8 @@ type IssueOverrides = Partial<{
   projectKey: string;
   isDone: boolean;
   resolutionDate: string | null;
+  /** Exact resolution instant (ISO). Omitted = not provided by Jira. */
+  resolvedAt: string | null;
   dueDate: string | null;
   fixVersions: readonly FixVersionFact[];
   openChildCount: number;
@@ -65,6 +67,9 @@ export function issue(overrides: IssueOverrides = {}): AvailableIssueFact {
         : overrides.resolutionDate === null
           ? null
           : dateOnly(overrides.resolutionDate),
+    ...(overrides.resolvedAt === undefined
+      ? {}
+      : { resolvedAt: overrides.resolvedAt === null ? null : instant(overrides.resolvedAt) }),
     dueDate:
       overrides.dueDate === undefined || overrides.dueDate === null
         ? null

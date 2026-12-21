@@ -3,10 +3,12 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { MIN_READY_REASON } from '../../../src/application/gap-hold';
 import { MIN_WAIVER_REASON } from '../../../src/application/ledger-service';
 import {
   auditLabel,
   buildCommitmentPayload,
+  clearFieldError,
   DESCRIPTION_FIELD,
   describeAuditChange,
   diffPatch,
@@ -21,6 +23,8 @@ import {
   pageRange,
   parseMoneyInput,
   patchQuery,
+  READY_REASON_MIN,
+  readyProblem,
   reasonPrompt,
   renegotiateProblems,
   retainedNotice,
@@ -449,5 +453,44 @@ describe('the promise description field (R4)', () => {
     const src = readFileSync(join(__dirname, '../../../src/frontend/CommitmentForm.tsx'), 'utf8');
     expect(src).toContain('DESCRIPTION_FIELD.label');
     expect(src).not.toMatch(/label="Notes"/);
+  });
+});
+
+describe('a corrected field stops showing its error (D4)', () => {
+  const errors = {
+    customerName: 'Enter the customer’s name.',
+    dueDate: 'Enter the contract date.',
+  };
+
+  it('removes only the field that changed', () => {
+    expect(clearFieldError(errors, 'customerName')).toEqual({
+      dueDate: 'Enter the contract date.',
+    });
+    expect(clearFieldError({ reason: 'Say why.' }, 'reason')).toEqual({});
+  });
+
+  it('keeps the same object when there was nothing to clear, so no re-render is forced', () => {
+    expect(clearFieldError(errors, 'title')).toBe(errors);
+  });
+
+  it('every input in the form clears its own message as it is edited', () => {
+    const src = readFileSync(join(__dirname, '../../../src/frontend/CommitmentForm.tsx'), 'utf8');
+    expect((src.match(/clearFieldError\(/g) ?? []).length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('gap hold: marking a commitment ready for re-acceptance (ADR 0022)', () => {
+  it('uses the same minimum reason length as the server', () => {
+    expect(READY_REASON_MIN).toBe(MIN_READY_REASON);
+  });
+  it('asks what was fixed and says how many characters were given', () => {
+    expect(readyProblem('')).toBe('Say what was fixed, in at least 15 characters.');
+    expect(readyProblem('too short')).toBe(
+      'Say what was fixed, in at least 15 characters (9 so far).',
+    );
+    expect(readyProblem('Fixed the export columns')).toBeNull();
+  });
+  it('names the audit event in words', () => {
+    expect(auditLabel('GAP_HOLD_RELEASED')).toBe('Ready for acceptance again');
   });
 });

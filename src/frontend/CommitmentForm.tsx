@@ -5,10 +5,12 @@ import type { ReactNode } from 'react';
 import type { ApprovalResult } from '../application/discovery';
 import type { EditorCommitmentView } from '../application/views';
 import { callApi } from './api';
+import { OwnerName } from './DetailParts';
 import { Banner, Btn, ErrorBanner, Field, FormSection, PageHeader, valueOf } from './ui';
 import { useDebounced } from './use-debounced';
 import {
   buildCommitmentPayload,
+  clearFieldError,
   DESCRIPTION_FIELD,
   diffPatch,
   EMPTY_FORM,
@@ -125,7 +127,7 @@ function OwnerPicker({
         <div className="row" data-testid="owner-selected">
           <span className="chip">
             <span>Owner:</span>
-            <b>{label ?? value}</b>
+            <b>{label ?? <OwnerName accountId={value} />}</b>
           </span>
           <Btn
             kind="subtle"
@@ -208,6 +210,8 @@ export function CommitmentForm({
 
   const set = (key: keyof CommitmentFormState) => (value: string) => {
     setForm((f) => ({ ...f, [key]: value }));
+    // A corrected field stops showing its message at once; submit re-validates everything.
+    setErrors((e) => clearFieldError(e, key));
   };
   const text = (key: keyof CommitmentFormState) => ({
     id: key,
@@ -384,6 +388,7 @@ export function CommitmentForm({
                 value={reason}
                 onChange={(e) => {
                   setReason(valueOf(e));
+                  setErrors((er) => clearFieldError(er, 'reason'));
                 }}
               />
             </Field>

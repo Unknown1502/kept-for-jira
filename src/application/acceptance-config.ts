@@ -21,12 +21,10 @@ export function contactSettingKey(customerKey: string): string {
   return `contact:${deterministicUuid(`kept-acceptance-contact:v1:${customerKey}`)}`;
 }
 
-export type NotConfigured = 'SERVICE_DESK' | 'REQUEST_TYPE' | 'CUSTOMER_CONTACT';
+/**
+ * Closed set of refusal classes. A JSM response body is never logged or stored: the gateway maps it to
+ * one of these (or null) and only the class and the HTTP status leave the adapter.
+ */
+export type GatewayReason = 'SCOPE_MISMATCH' | 'CONTACT_NOT_CUSTOMER' | 'NO_PERMISSION';
 
-/** The acceptance request cannot be raised until an administrator finishes the JSM setup. */
-export class AcceptanceNotConfiguredError extends Error {
-  constructor(readonly missing: NotConfigured) {
-    super(`Acceptance setup is incomplete: ${missing}.`);
-    this.name = 'AcceptanceNotConfiguredError';
-  }
-}
+export type NotConfigured = 'SERVICE_DESK' | 'REQUEST_TYPE' | 'CUSTOMER_CONTACT';

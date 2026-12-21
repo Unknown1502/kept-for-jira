@@ -55,8 +55,11 @@ const AUDIT_LABELS: Readonly<Record<string, string>> = {
   CUSTOMER_CONFIRMED: 'Customer confirmed',
   ALTERNATIVE_CONFIRMATION: 'Confirmed by alternative evidence',
   GAP_REPORTED: 'Customer reported a gap',
+  GAP_HOLD_RELEASED: 'Ready for acceptance again',
   ACCEPTANCE_REQUESTED: 'Acceptance requested',
   ACCEPTANCE_REQUEST_FAILED: 'Acceptance request failed',
+  ACCEPTANCE_OUTCOME_UNKNOWN: 'Acceptance request outcome unknown',
+  ACCEPTANCE_RECONCILED: 'Acceptance request reconciled',
   NOTIFICATION_FAILED: 'Owner notification not delivered',
   LINK_ADDED: 'Work item linked',
   LINK_REMOVED: 'Work item unlinked',
@@ -327,6 +330,15 @@ export function reasonPrompt(
       };
 }
 
+/**
+ * Drops one field's message as soon as that field is edited. The same object comes back when there
+ * was nothing to drop, so React does not re-render. Submit still re-validates everything.
+ */
+export function clearFieldError(errors: FieldErrors, key: string): FieldErrors {
+  if (!(key in errors)) return errors;
+  return Object.fromEntries(Object.entries(errors).filter(([k]) => k !== key));
+}
+
 export function errorMessage(error: { code: string; message: string }): string {
   switch (error.code) {
     case 'FORBIDDEN':
@@ -494,6 +506,62 @@ export function waiverProblem(reason: string): string | null {
   return n === 0
     ? `Give a reason of at least ${String(WAIVER_REASON_MIN)} characters.`
     : `Give a reason of at least ${String(WAIVER_REASON_MIN)} characters (${String(n)} so far).`;
+}
+
+/** The server's minimum reason for marking a held commitment ready (gap-hold MIN_READY_REASON). */
+export const READY_REASON_MIN = 15;
+
+export function readyProblem(reason: string): string | null {
+  const n = reason.trim().length;
+  if (n >= READY_REASON_MIN) return null;
+  return n === 0
+    ? `Say what was fixed, in at least ${String(READY_REASON_MIN)} characters.`
+    : `Say what was fixed, in at least ${String(READY_REASON_MIN)} characters (${String(n)} so far).`;
+}
+
+/** The server's minimum reason for resolving a JSM request (acceptance-claim MIN_RECONCILE_REASON). */
+export const RECOVERY_REASON_MIN = 15;
+
+/** A JSM request key such as SUP-12 (the server checks the same shape). */
+const REQUEST_KEY = /^[A-Z][A-Z0-9_]{1,19}-[1-9][0-9]{0,8}$/;
+
+export type RecoveryChoice = 'LINK' | 'RAISE_NEW';
+
+export interface RecoveryProblems {
+  readonly requestKey: string | null;
+  readonly reason: string | null;
+  readonly acknowledged: string | null;
+}
+
+/**
+ * Early feedback for the JSM request recovery dialog. 'retry' (a refused request) needs only a
+ * reason; an unknown outcome needs a request key to link, or an explicit duplicate-risk
+ * acknowledgement to raise a new one. The server enforces every rule again.
+ */
+export function recoveryProblems(
+  mode: 'resolve' | 'retry',
+  choice: RecoveryChoice,
+  requestKey: string,
+  reason: string,
+  acknowledged: boolean,
+): RecoveryProblems {
+  const n = reason.trim().length;
+  return {
+    requestKey:
+      mode === 'resolve' && choice === 'LINK' && !REQUEST_KEY.test(requestKey.trim())
+        ? 'Enter the request key, for example SUP-12.'
+        : null,
+    reason:
+      n >= RECOVERY_REASON_MIN
+        ? null
+        : n === 0
+          ? `Say what you checked, in at least ${String(RECOVERY_REASON_MIN)} characters.`
+          : `Say what you checked, in at least ${String(RECOVERY_REASON_MIN)} characters (${String(n)} so far).`,
+    acknowledged:
+      mode === 'resolve' && choice === 'RAISE_NEW' && !acknowledged
+        ? 'Confirm that you understand a duplicate request may result.'
+        : null,
+  };
 }
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;

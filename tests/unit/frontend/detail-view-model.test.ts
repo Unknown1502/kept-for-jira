@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import type { CommitmentViewModel } from '../../../src/application/presentation/commitment-view';
@@ -5,6 +8,8 @@ import {
   ACCEPTANCE_GLYPH,
   actorLine,
   allowedActions,
+  auditMeta,
+  cardKey,
   changeLine,
   contractRows,
   jiraStatusText,
@@ -278,5 +283,60 @@ describe('forecast explanation, contract and header', () => {
     expect(jiraStatusText('In Progress')).toEqual({ text: 'In Progress', missing: false });
     expect(jiraStatusText('Not in source').missing).toBe(true);
     expect(jiraStatusText('Unavailable').missing).toBe(true);
+  });
+});
+
+const source = (file: string): string =>
+  readFileSync(join(__dirname, '../../../src/frontend', file), 'utf8');
+
+describe('cards that load their own data follow a reload (D3)', () => {
+  it('the key changes with the revision, and with the commitment', () => {
+    expect(cardKey('c1', 0)).not.toBe(cardKey('c1', 1));
+    expect(cardKey('c1', 1)).toBe(cardKey('c1', 1));
+    expect(cardKey('c1', 1)).not.toBe(cardKey('c2', 1));
+  });
+
+  it('the detail view bumps a revision on every reload and hands it to both cards', () => {
+    const src = source('DetailView.tsx');
+    expect(src).toMatch(/<EvidenceQualityCard id=\{id\} revision=\{revision\}/);
+    expect(src).toMatch(/<ForecastDriftCard id=\{id\} revision=\{revision\}/);
+    expect(src).toMatch(/setRevision\(/);
+  });
+
+  it('the cards key their request by it', () => {
+    expect(source('EvidenceQualityCard.tsx')).toMatch(/cardKey\(/);
+    expect(source('ForecastDriftCard.tsx')).toMatch(/cardKey\(/);
+  });
+});
+
+describe('a person is shown by name, never by account id (D6)', () => {
+  const entry = {
+    actor: '712020:0a4b-raw-account-id',
+    actorIsAccount: true,
+    when: 'Dec 18, 2026',
+    provenance: 'Person',
+  };
+
+  it('an account actor is handed to the name component, and the text keeps no id', () => {
+    const m = auditMeta(entry);
+    expect(m.accountId).toBe('712020:0a4b-raw-account-id');
+    expect(m.text).toBe('Dec 18, 2026 · Person');
+    expect(m.text).not.toContain('712020');
+  });
+
+  it('the engine and other fixed actors stay as words', () => {
+    expect(auditMeta({ ...entry, actor: 'Kept engine', actorIsAccount: false })).toEqual({
+      accountId: null,
+      text: 'Dec 18, 2026 · Kept engine · Person',
+    });
+  });
+
+  it('the Proof Inspector trail and the edit form owner chip never print the raw value', () => {
+    const inspector = source('ProofInspector.tsx');
+    expect(inspector).toMatch(/auditMeta\(/);
+    expect(inspector).not.toMatch(/\$\{e\.actor\}/);
+    const form = source('CommitmentForm.tsx');
+    expect(form).not.toMatch(/label \?\? value/);
+    expect(form).toMatch(/<OwnerName accountId=\{value\}/);
   });
 });

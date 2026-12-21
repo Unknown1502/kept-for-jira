@@ -5,6 +5,7 @@ import type { ForecastDriftView } from '../application/forecast-drift';
 import { formatDate } from '../application/presentation/format';
 import { callApi } from './api';
 import { Card } from './DetailParts';
+import { cardKey } from './detail-view-model';
 import {
   changeText,
   DRIFT_NOTE,
@@ -149,10 +150,17 @@ export function ForecastDriftContent({
   );
 }
 
-export function ForecastDriftBody({ id }: { id: string }): ReactNode {
+export function ForecastDriftBody({
+  id,
+  revision = 0,
+}: {
+  id: string;
+  /** Bumped by the host when the commitment was re-evaluated or edited. */
+  revision?: number;
+}): ReactNode {
   const remote = useRemote<ForecastDriftView>(
     () => callApi<ForecastDriftView>('getForecastDrift', { id }),
-    id,
+    cardKey(id, revision),
   );
   const d = remote.data;
   if (d === null) {
@@ -167,10 +175,16 @@ export function ForecastDriftBody({ id }: { id: string }): ReactNode {
   );
 }
 
-export function ForecastDriftCard({ id }: { id: string }): ReactNode {
+export function ForecastDriftCard({
+  id,
+  revision = 0,
+}: {
+  id: string;
+  revision?: number;
+}): ReactNode {
   return (
     <Card title="Forecast drift">
-      <ForecastDriftBody id={id} />
+      <ForecastDriftBody id={id} revision={revision} />
     </Card>
   );
 }

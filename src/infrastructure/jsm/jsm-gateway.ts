@@ -23,8 +23,10 @@ export interface JsmGateway {
     start: number,
     limit: number,
   ): Promise<JiraResponse>;
-  /** Always the app identity. */
+  /**
+   * Always the app identity. The ONE create: not idempotent, so callers must hold a dispatch ticket
+   * (ADR 0023). There is deliberately no "find before create" call: JSM's search is an index, not a
+   * lock, and Kept finds earlier requests by marker through Jira's JQL search instead.
+   */
   createRequest(body: CreateRequestBody): Promise<JiraResponse>;
-  /** Looks for an existing request carrying `searchTerm` in a service desk (idempotency check). */
-  findRequests(serviceDeskId: string, searchTerm: string, limit: number): Promise<JiraResponse>;
 }

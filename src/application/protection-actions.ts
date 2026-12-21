@@ -78,7 +78,13 @@ const SEVERITY_LABEL: Readonly<Record<ProtectionSeverity, string>> = {
   LOW: 'Low',
 };
 
-export type AcceptanceStage = 'NOT_REQUESTED' | 'AWAITING_RESPONSE' | 'GAP_REPORTED' | 'ACCEPTED';
+export type AcceptanceStage =
+  | 'NOT_REQUESTED'
+  | 'AWAITING_RESPONSE'
+  | 'GAP_REPORTED'
+  | 'ACCEPTED'
+  /** The JSM request is unknown or refused (ADR 0023): Kept sends nothing more until an Editor decides. */
+  | 'NEEDS_EDITOR';
 
 /** Whether the Jira evidence of a promise was read, and so whether "no flags" means anything. */
 export type EvidenceReadState = 'CHECKED' | 'PARTIAL' | 'NOT_CHECKED' | 'UNAVAILABLE';
@@ -430,26 +436,43 @@ const ACCEPTANCE_TEXT: Readonly<Record<Exclude<AcceptanceStage, 'ACCEPTED'>, [st
     'Waiting for the customer to respond',
     'The delivery was sent for confirmation and the customer has not answered.',
   ],
+  NEEDS_EDITOR: [
+    'The acceptance request needs an Editor',
+    'Kept could not confirm that the customer was asked, and it sends nothing more by itself.',
+  ],
   NOT_REQUESTED: [
     'Acceptance has not been requested',
     'The work is delivered, but no confirmation request has reached the customer.',
   ],
 };
 
+/** An ACTIVE promise whose customer reported a gap and that waits for redelivery (ADR 0022). */
+const HELD_GAP_TEXT: readonly [string, string, string] = [
+  'The customer reported a gap',
+  'The customer says the delivery does not meet the promise. Kept will not ask again until the linked work is delivered again.',
+  'Fix the gap, then reopen and complete the linked work again, or mark the promise ready for re-acceptance on its detail page.',
+];
+
 function acceptanceAction(p: ProtectionPromise, today: DateOnly): Draft | null {
-  if (p.lifecycle !== 'DELIVERED_PENDING_ACCEPTANCE' || p.acceptance === 'ACCEPTED') return null;
-  const [title, explanation] = ACCEPTANCE_TEXT[p.acceptance];
+  const held = p.lifecycle === 'ACTIVE' && p.acceptance === 'GAP_REPORTED';
+  if (!held && p.lifecycle !== 'DELIVERED_PENDING_ACCEPTANCE') return null;
+  if (p.acceptance === 'ACCEPTED') return null;
+  const [title, explanation] = held ? HELD_GAP_TEXT : ACCEPTANCE_TEXT[p.acceptance];
   return assemble(
     {
       id: `PENDING_ACCEPTANCE:${p.id}`,
       category: 'PENDING_ACCEPTANCE',
-      severity: p.acceptance === 'GAP_REPORTED' ? 'HIGH' : 'MEDIUM',
+      severity:
+        p.acceptance === 'GAP_REPORTED' || p.acceptance === 'NEEDS_EDITOR' ? 'HIGH' : 'MEDIUM',
       title,
       explanation,
-      recommendation:
-        p.acceptance === 'GAP_REPORTED'
+      recommendation: held
+        ? HELD_GAP_TEXT[2]
+        : p.acceptance === 'GAP_REPORTED'
           ? "Read the customer's note and decide how to close the gap."
-          : 'Check the acceptance request in the JSM portal. Only the customer can confirm it.',
+          : p.acceptance === 'NEEDS_EDITOR'
+            ? 'Open the promise, search the service desk for the request, then link it or raise a new one.'
+            : 'Check the acceptance request in the JSM portal. Only the customer can confirm it.',
       note: null,
       target: commitmentTarget(p, 'Review acceptance'),
     },
@@ -607,6 +630,8 @@ export function rankProtectionActions(input: ProtectionInput): ProtectionAction[
         deteriorationAction(p, today),
         upcomingAction(p, today, input.unplannedWindowDays),
         unlinkedAction(p, today),
+        // Only a promise held after a customer's gap report yields one (ADR 0022).
+        acceptanceAction(p, today),
       ]) {
         if (d !== null) drafts.push(d);
       }

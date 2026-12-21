@@ -1,5 +1,6 @@
 import { isOpenLifecycleState } from '../domain/commitments/commitment.entity';
 import type { Commitment } from '../domain/commitments/commitment.entity';
+import { isRedeliveryAfter } from '../domain/commitments/gap-hold';
 import { transition } from '../domain/commitments/commitment.lifecycle';
 import { evaluate } from '../domain/forecast/evaluation-outcome';
 import type { EvaluationOutcome } from '../domain/forecast/evaluation-outcome';
@@ -8,8 +9,11 @@ import { deterministicUuid } from '../domain/shared/ids';
 import { notFound } from '../domain/shared/domain-error';
 import { err, ok } from '../domain/shared/result';
 import type { Result } from '../domain/shared/result';
+import { reconcileAcceptanceSafely } from './acceptance-reconcile';
 import { ensureAcceptanceRequested } from './acceptance-request';
+import { ensureGapHold, releaseGapHold } from './gap-hold';
 import { syncIssueProperty } from './issue-property-sync';
+import { IN_FLIGHT_STATES } from './ports';
 import type { CommitmentLink, Deps } from './ports';
 import { buildNotification, CLAIM, deliverNotification } from './notifications';
 import type { NotificationKey, OwnerNotification } from './ports';
@@ -186,12 +190,29 @@ export async function recomputeCommitment(
     throw error;
   }
 
+  // 3a. A customer's gap report holds the commitment until the work is delivered AGAIN (ADR 0022).
+  //     The Done that the customer rejected, an outage, or a Done with no newer resolution moment
+  //     never counts; only a primary issue resolved after the report releases the hold.
+  let heldByGap = false;
+  if (initial.lifecycleState === 'ACTIVE') {
+    const hold = await ensureGapHold(deps, initial);
+    if (hold !== null) {
+      heldByGap = !(
+        to === 'DELIVERED' &&
+        isRedeliveryAfter(hold.gapReportedAt, facts) &&
+        (await releaseGapHold(deps, initial, hold, { method: 'REDELIVERY' }, correlationId))
+      );
+      // Not released by this run: another worker or an editor may have released it meanwhile.
+      if (heldByGap && (await ensureGapHold(deps, initial)) === null) heldByGap = false;
+    }
+  }
+
   // 3. Lifecycle: Jira Done detects delivery but never fulfils the promise.
   let current: Commitment = initial;
   let lifecycleChanged = false;
   for (let attempt = 0; attempt <= MAX_CAS_RETRIES; attempt += 1) {
     const event =
-      to === 'DELIVERED' && current.lifecycleState === 'ACTIVE'
+      to === 'DELIVERED' && current.lifecycleState === 'ACTIVE' && !heldByGap
         ? ({ type: 'DELIVERY_DETECTED', actor: SYSTEM_ACTOR, at: deps.clock.now() } as const)
         : null;
     if (event === null) break;
@@ -223,8 +244,12 @@ export async function recomputeCommitment(
       commitmentId,
       current.deliveryCycle,
     );
-    // An open customer request is never silently revoked; only an un-requested delivery is.
-    if (
+    // An open customer request is never silently revoked; only an un-requested delivery is. A request
+    // that may exist (claimed, dispatched, unknown or refused: ADR 0023) counts as open, and an
+    // in-flight one is reconciled here even though Jira no longer shows Done.
+    if (acceptance !== null && IN_FLIGHT_STATES.includes(acceptance.state)) {
+      await reconcileAcceptanceSafely(deps, current, acceptance, correlationId);
+    } else if (
       acceptance === null ||
       acceptance.state === 'PENDING_REQUEST' ||
       acceptance.state === 'REQUEST_FAILED'

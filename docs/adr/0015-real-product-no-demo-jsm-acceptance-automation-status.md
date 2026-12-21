@@ -45,6 +45,8 @@ customers.
   reports. A gap report is audited and the commitment is re-evaluated, but the owner is not messaged.
   Adding a notification kind needs a new idempotency key in `notification_dedupe`, which is a data-model
   change that was not made in a hurry.
+  _Update (2026-12-19, [ADR 0022](0022-gap-reported-hold-until-redelivery.md)): a gap report now also
+  holds the commitment open until the work is delivered again; the owner is still not messaged._
 - Sprint, reporter and child-issue discovery.
 - A Won't-Do validator and a Jira workflow validator.
 

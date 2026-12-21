@@ -10,7 +10,13 @@ import type {
   ReleaseVersionList,
 } from '../application/release-impact';
 import { callApi } from './api';
-import { deltaChangeText, previewProblems, rowFlags, statTiles } from './release-impact-view';
+import {
+  deltaChangeText,
+  previewProblems,
+  RELEASE_IMPACT_DENIED_HINT,
+  rowFlags,
+  statTiles,
+} from './release-impact-view';
 import { Banner, Btn, ErrorBanner, Field, JiraLink, Loading, RiskPill, valueOf } from './ui';
 
 interface Problem {
@@ -111,7 +117,9 @@ export function ReleaseImpactView({
 
       <section className="card">
         <div className="card-b stack">
-          {projectsError !== null ? <ErrorBanner error={projectsError} /> : null}
+          {projectsError !== null ? (
+            <ErrorBanner error={projectsError} deniedHint={RELEASE_IMPACT_DENIED_HINT} />
+          ) : null}
           <div className="filters">
             <Field
               id="rel-project"
@@ -196,7 +204,9 @@ export function ReleaseImpactView({
               Preview impact
             </Btn>
           </div>
-          {versionsError !== null ? <ErrorBanner error={versionsError} /> : null}
+          {versionsError !== null ? (
+            <ErrorBanner error={versionsError} deniedHint={RELEASE_IMPACT_DENIED_HINT} />
+          ) : null}
           <p className="muted sm">
             Preview only. Nothing is saved, no Jira release or issue is changed, and nobody is
             notified.
@@ -205,7 +215,13 @@ export function ReleaseImpactView({
       </section>
 
       {busy ? <Loading label="Re-running the forecast for each affected commitment" /> : null}
-      {error !== null ? <ErrorBanner error={error} onRetry={() => void run()} /> : null}
+      {error !== null ? (
+        <ErrorBanner
+          error={error}
+          onRetry={() => void run()}
+          deniedHint={RELEASE_IMPACT_DENIED_HINT}
+        />
+      ) : null}
       {result?.state === 'UNAVAILABLE' ? (
         <Banner appearance="warning" title="This preview cannot be completed">
           <p>{result.message}</p>
