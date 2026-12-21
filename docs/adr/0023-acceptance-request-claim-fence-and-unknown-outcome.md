@@ -1,11 +1,13 @@
 # ADR 0023 — Acceptance request creation is claimed, fenced and never blindly retried
 
-Status: **APPROVED, implementation in progress** (final approval 2026-12-19). The owner approved
-D1 to D10 and the exact additive schema v014 to v018. Implementation is development-only: no
+Status: **APPROVED. Development implementation and live verification COMPLETE (L0–L5 PASS). Staging and
+Production have not been verified.** (final approval 2026-12-19; live verification completed 2026-12-21,
+recorded in the J3 note of [the implementation checklist](../IMPLEMENTATION_CHECKLIST.md)). The owner approved
+D1 to D10 and the exact additive schema v014 to v018. At approval the implementation was development-only: no
 manifest, scope, package, staging or production change, no commit, no push. Resolves finding **J3**
 left open by [ADR 0022](0022-gap-reported-hold-until-redelivery.md). Builds on
-[ADR 0015](0015-real-product-no-demo-jsm-acceptance-automation-status.md). J3 is **not complete**
-until the live development verification (L0 to L5) has passed; unit tests alone do not close it.
+[ADR 0015](0015-real-product-no-demo-jsm-acceptance-automation-status.md). J3 was **not complete**
+until the live development verification (L0 to L5) had passed; unit tests alone did not close it.
 
 ## Final approval (2026-12-19) and implementation notes
 
@@ -83,7 +85,7 @@ Questions that were open before the final approval (answered above; kept for the
 | N6  | Existing J2 `AWAITING_REDELIVERY` holds are never bypassed                               | Invariant I4 below: no `UPDATE acceptance` predicate names that state except the ADR 0022 release; a guard test enforces it                                                                              | C9, C14           |
 | N7  | Audit history and authorisation are preserved                                            | Audit before every state change that has customer meaning, deterministic ids; Editor only, `GLOBAL_PAGE` only for the new function; closed-by-default module list                                        | R13 to R15        |
 | N8  | Concurrent Editor recomputes and sweep races are tested                                  | Concurrency plan C1 to C8 on the real SQL (SQLite harness) and on an in-memory repository, plus a seeded interleaving search                                                                             | C1 to C8          |
-| N9  | Crash before dispatch, after dispatch, and after external success are tested             | R1 (before), R2 and R3 (after dispatch), R4 and R5 (after external success, before persistence); live with the D4 hook at three points                                                                   | R1 to R5, L3      |
+| N9  | Crash before dispatch, after dispatch, and after external success are tested             | R1 (before), R2 and R3 (after dispatch), R4 and R5 (after external success, before persistence); live with the D4 hook at four points                                                                    | R1 to R5, L3      |
 | N10 | No claim of exactly-once; state the precise guarantees                                   | See "Guarantees and non-guarantees"                                                                                                                                                                      | review            |
 
 ## Guarantees and non-guarantees

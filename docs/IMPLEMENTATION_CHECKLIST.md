@@ -242,6 +242,9 @@ of data; nothing the owner must supply) · PARTIAL (some columns PASS and others
   diagnostics).
   Staging and production are unchanged (last deployed 2026-12-16T17:11:38Z). `forge install list`: installation
   `b2ef39be…`, development, the development Jira site, Up-to-date.
+  **Update 2026-12-21:** development was redeployed as **2.20.0** (a temporary D5 diagnostic build 2.19.0 ran from 07:52Z to 07:58Z and was
+  replaced); the deployed source tree is identical to the clean 2.18.0 described next (hash `6d3d8e5b…afcc`). Later the same day it was
+  redeployed clean again after each temporary fault build (2.22.0 after 2.21.0, then **2.24.0** after 2.23.0); 2.24.0 is the current build, same hash.
   **Update 2026-12-20:** development now runs the clean working-tree build **2.18.0** (deployed 2026-12-20T07:51:53Z). It includes J3
   (ADR 0023; migrations v014 to v018, applied 2026-12-19T20:07:15Z) and the `ER_DUP_ENTRY` classifier fix; manifest, scopes and the
   package files are unchanged. Staging and production are still untouched. The per-feature columns below were last set on 2.13.0;
@@ -296,23 +299,23 @@ Those numbers describe the 2.13.0 tree. The checks run on the J3 tree (2.18.0) a
 
 ### Defects found by live QA
 
-| ID  | Defect                                                                                           | Root cause                                                                                          | Regression test                                                              | Local                                | Live (dev)                                                                                                                                                  |
-| --- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1  | A Jira edit of a parentless issue never completed (retried forever)                              | the event resolver read a response with no `fields` as FETCH_FAILED                                 | `tests/unit/infrastructure/jira/pipeline-adapters.test.ts`                   | PASS                                 | PASS                                                                                                                                                        |
-| D2  | Unknown next step said "can't read the linked work" when it had read it                          | the wording ignored the stored reason                                                               | `tests/unit/presentation/commitment-view.test.ts`                            | PASS                                 | PASS                                                                                                                                                        |
-| D3  | Drift and evidence cards stale after Re-evaluate                                                 | cards keyed by commitment id only; `reloadAll` reloaded the model only                              | `tests/unit/frontend/detail-view-model.test.ts` (`cardKey`, revision)        | PASS                                 | PASS                                                                                                                                                        |
-| D4  | Validation messages persisted after the field was corrected                                      | errors were cleared only on the next submit                                                         | `tests/unit/frontend/view-model.test.ts` (`clearFieldError`)                 | PASS                                 | PASS                                                                                                                                                        |
-| D5  | Release impact said only "Permission needed" to a Viewer                                         | the banner had no explanation                                                                       | `tests/unit/frontend/release-impact-view.test.ts`                            | PASS                                 | BLOCKED (needs a Viewer)                                                                                                                                    |
-| D6  | Raw Atlassian account ids shown in the UI and the CSV owner column                               | the UI printed ids; the export wrote the owner id for every role                                    | `detail-view-model.test.ts`, `ledger-export.test.ts`                         | PASS                                 | UI PASS; Viewer CSV BLOCKED (Editor header verified)                                                                                                        |
-| D8  | Form called the Proof-Pack-visible description "Notes"                                           | label                                                                                               | `tests/unit/frontend/view-model.test.ts`                                     | PASS                                 | PASS                                                                                                                                                        |
-| D9  | Editing ARR, title, customer or grace failed with a generic error                                | the form asked for a reason only for a date change; the domain rule is wider                        | `commitment.rules.test.ts`, `view-model.test.ts`                             | PASS                                 | PASS                                                                                                                                                        |
-| D10 | Notification comments used K-xxxxxxxx and were public on JSM requests                            | the reference ignored the commitment reference; no internal comment flag                            | `notifications.test.ts`, `forge-jira-gateway.test.ts`                        | PASS                                 | PASS (comment shows C-###, internal property present)                                                                                                       |
-| N1  | A change to Unknown posted a Jira comment (ADR 0021)                                             | `notificationKind` mapped any change to UNKNOWN to UNVERIFIED                                       | `notification-policy.test.ts`, `notifications.test.ts`                       | PASS                                 | PASS (Forge logs: `notification: NOT_NEEDED`)                                                                                                               |
-| T1  | Dark theme: muted text on the selected row was 4.47:1 (needs 4.5)                                | the selected-row tint `--sel-bg`                                                                    | `tests/unit/frontend/theme-contrast.test.ts`                                 | PASS                                 | PASS (no failures on the ledger, inspector or help)                                                                                                         |
-| T2  | Light theme: muted text on the secondary surface was 4.29:1                                      | the muted ink `--ink-3` on `--surface-2`                                                            | `tests/unit/frontend/theme-contrast.test.ts`                                 | PASS                                 | PASS (0 failures on 14 of 15 pages; see notes)                                                                                                              |
-| J1  | A failed JSM acceptance request logged only `GATEWAY_ERROR`                                      | the gateway threw bare errors; the log carried no step, status or reason                            | `jsm-acceptance.test.ts`, `acceptance-setup.test.ts`                         | PASS                                 | PASS (log: step CREATE, 401, CONTACT_NOT_CUSTOMER)                                                                                                          |
-| J2  | A gap report is followed within seconds by a new acceptance request for the same delivery        | `GAP_REPORTED` restarts the cycle and the re-evaluation sees the linked issue still Done (ADR 0015) | `gap-hold.test.ts` (application, domain, presentation), `acceptance.test.ts` | PASS (ADR 0022)                      | PASS on 2.13.0 (C-112: gap 09:29:25Z, no new request; redelivery 09:33:30Z, one request KEPTJSMQA-8 `-C2`; C-113: Editor release, one request KEPTJSMQA-10) |
-| J3  | Parallel first acceptance requests for one commitment can each call JSM (found while testing J2) | `createIfAbsent` returns the same `PENDING_REQUEST` row to every worker; no claim state or lease    | `acceptance-claim.test.ts`, `acceptance-marker-collision.test.ts`            | PASS (ADR 0023; all 2195 tests pass) | IN PROGRESS, NOT COMPLETE: L0 to L4, MARKER_COLLISION PASS; L5 7 of 8 PASS (arm-record row NOT VERIFIED); D5 NOT RUN (see J3 note)                          |
+| ID  | Defect                                                                                           | Root cause                                                                                          | Regression test                                                              | Local                                | Live (dev)                                                                                                                                                                                                                                                                  |
+| --- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1  | A Jira edit of a parentless issue never completed (retried forever)                              | the event resolver read a response with no `fields` as FETCH_FAILED                                 | `tests/unit/infrastructure/jira/pipeline-adapters.test.ts`                   | PASS                                 | PASS                                                                                                                                                                                                                                                                        |
+| D2  | Unknown next step said "can't read the linked work" when it had read it                          | the wording ignored the stored reason                                                               | `tests/unit/presentation/commitment-view.test.ts`                            | PASS                                 | PASS                                                                                                                                                                                                                                                                        |
+| D3  | Drift and evidence cards stale after Re-evaluate                                                 | cards keyed by commitment id only; `reloadAll` reloaded the model only                              | `tests/unit/frontend/detail-view-model.test.ts` (`cardKey`, revision)        | PASS                                 | PASS                                                                                                                                                                                                                                                                        |
+| D4  | Validation messages persisted after the field was corrected                                      | errors were cleared only on the next submit                                                         | `tests/unit/frontend/view-model.test.ts` (`clearFieldError`)                 | PASS                                 | PASS                                                                                                                                                                                                                                                                        |
+| D5  | Release impact said only "Permission needed" to a Viewer                                         | the banner had no explanation                                                                       | `tests/unit/frontend/release-impact-view.test.ts`                            | PASS                                 | BLOCKED (needs a Viewer)                                                                                                                                                                                                                                                    |
+| D6  | Raw Atlassian account ids shown in the UI and the CSV owner column                               | the UI printed ids; the export wrote the owner id for every role                                    | `detail-view-model.test.ts`, `ledger-export.test.ts`                         | PASS                                 | UI PASS; Viewer CSV BLOCKED (Editor header verified)                                                                                                                                                                                                                        |
+| D8  | Form called the Proof-Pack-visible description "Notes"                                           | label                                                                                               | `tests/unit/frontend/view-model.test.ts`                                     | PASS                                 | PASS                                                                                                                                                                                                                                                                        |
+| D9  | Editing ARR, title, customer or grace failed with a generic error                                | the form asked for a reason only for a date change; the domain rule is wider                        | `commitment.rules.test.ts`, `view-model.test.ts`                             | PASS                                 | PASS                                                                                                                                                                                                                                                                        |
+| D10 | Notification comments used K-xxxxxxxx and were public on JSM requests                            | the reference ignored the commitment reference; no internal comment flag                            | `notifications.test.ts`, `forge-jira-gateway.test.ts`                        | PASS                                 | PASS (comment shows C-###, internal property present)                                                                                                                                                                                                                       |
+| N1  | A change to Unknown posted a Jira comment (ADR 0021)                                             | `notificationKind` mapped any change to UNKNOWN to UNVERIFIED                                       | `notification-policy.test.ts`, `notifications.test.ts`                       | PASS                                 | PASS (Forge logs: `notification: NOT_NEEDED`)                                                                                                                                                                                                                               |
+| T1  | Dark theme: muted text on the selected row was 4.47:1 (needs 4.5)                                | the selected-row tint `--sel-bg`                                                                    | `tests/unit/frontend/theme-contrast.test.ts`                                 | PASS                                 | PASS (no failures on the ledger, inspector or help)                                                                                                                                                                                                                         |
+| T2  | Light theme: muted text on the secondary surface was 4.29:1                                      | the muted ink `--ink-3` on `--surface-2`                                                            | `tests/unit/frontend/theme-contrast.test.ts`                                 | PASS                                 | PASS (0 failures on 14 of 15 pages; see notes)                                                                                                                                                                                                                              |
+| J1  | A failed JSM acceptance request logged only `GATEWAY_ERROR`                                      | the gateway threw bare errors; the log carried no step, status or reason                            | `jsm-acceptance.test.ts`, `acceptance-setup.test.ts`                         | PASS                                 | PASS (log: step CREATE, 401, CONTACT_NOT_CUSTOMER)                                                                                                                                                                                                                          |
+| J2  | A gap report is followed within seconds by a new acceptance request for the same delivery        | `GAP_REPORTED` restarts the cycle and the re-evaluation sees the linked issue still Done (ADR 0015) | `gap-hold.test.ts` (application, domain, presentation), `acceptance.test.ts` | PASS (ADR 0022)                      | PASS on 2.13.0 (C-112: gap 09:29:25Z, no new request; redelivery 09:33:30Z, one request KEPTJSMQA-8 `-C2`; C-113: Editor release, one request KEPTJSMQA-10)                                                                                                                 |
+| J3  | Parallel first acceptance requests for one commitment can each call JSM (found while testing J2) | `createIfAbsent` returns the same `PENDING_REQUEST` row to every worker; no claim state or lease    | `acceptance-claim.test.ts`, `acceptance-marker-collision.test.ts`            | PASS (ADR 0023; all 2195 tests pass) | COMPLETE on the development site (2026-12-21): every row of the ADR 0023 live table (L0 to L5) PASS, each as one observed run; the ADR L4 `LINK`, REFUSED resolution and retry ran live on 2026-12-21. Staging and production not deployed; Viewer QA BLOCKED (see J3 note) |
 
 Notes:
 
@@ -363,15 +366,16 @@ Notes:
       platform refuses the panel (`INVOCATION_FORBIDDEN`), as expected with `unlicensedAccess: [customer]` only.
       The marker lookup (`searchTerm`) is still NOT verified live (the request list returned no hit); the stored acceptance row is the guard.
       Viewer cases remain BLOCKED (needs a genuine non-editor login).
-- **J3 acceptance claim fence (ADR 0023): live verification record, development only, 2026-12-19 to 2026-12-20. Status: IN PROGRESS, NOT
-  COMPLETE.** L5 passed 7 of 8 assertions (the arm-record row is NOT VERIFIED directly) and the D5 index-lag probes are NOT RUN, so J3 is not marked COMPLETE or PASS. Everything below ran on the Forge
+- **J3 acceptance claim fence (ADR 0023): live verification record, development only, 2026-12-19 to 2026-12-21. Status: COMPLETE on the
+  development site (every row of the ADR 0023 live table passed, 2026-12-21).** Update 2026-12-21: L5 passes 8 of 8 assertions (the arm-record row was read directly, see "D5, A7 and the restore" below), the D5 index-lag probes ran and passed, and the ADR's L3 SQL-failure crash point (`AFTER_SEND_RECORD_FAILS`, ADR row R4) ran live once and passed (see "ADR L3 SQL-failure point" below). The ADR's live row L4 (Editor `LINK`, REFUSED resolution and retry) then ran live the same day and passed (see "ADR L4 `LINK` and REFUSED resolution and retry" below). That closed the last gate of the ADR 0023 live table, so J3 is marked COMPLETE on the development site. ADR 0023's status line and its row N9 were corrected in the documentation commit (see "Limits and open items"). Everything below ran on the Forge
   development installation and the development Jira site only, each scenario on the owner's explicit approval, with Jira Outgoing Mail
-  verified DISABLED beforehand (last checked DISABLED at 2026-12-20T07:58Z). Nothing was deployed to staging or production, and no
-  manifest, scope or package change was made. The migrations v014 to v018 were applied by the daily trigger at 2026-12-19T20:07:15Z.
+  verified DISABLED beforehand (last checked DISABLED at 2026-12-21T10:14Z). Nothing was deployed to staging or production, and no
+  manifest, scope or package change was made. The migrations v014 to v018 were applied by the daily trigger at 2026-12-19T20:07:15Z
+  (the five events are 20:07:04Z to 20:07:15Z in the Developer Console; see below).
   - **Scenario labels.** L0 to L4 are the labels of the live scenarios as they were run (L2 on the clean 2.14.0 build; L0, L1, L3, L4 and
     the first MARKER_COLLISION attempt on 2026-12-19 between 20:56Z and 21:35Z, on the temporary fault build 2.15.0 with the clean 2.16.0
     redeployed at 21:30:52Z). They are not the row numbers of the ADR 0023 live table, where L0 is the app-identity lookup diagnostic, L1
-    the D5 index-lag experiment and L5 the check after cleanup. This record claims neither that L0 diagnostic nor D5 as a separate result.
+    the D5 index-lag experiment and L5 the check after cleanup. The results listed under "Results" claim neither the ADR L0 diagnostic nor D5; those ran separately on 2026-12-21 and are recorded under "D5, A7 and the restore".
   - **Results.**
     - **L0 PASS**, hook BEFORE_FENCE: C-115 / KEPTQA-10. The request KEPTJSMQA-12 appeared only after the lease expired; log `claim_expired`.
     - **L1 PASS**, hook AFTER_FENCE_BEFORE_SEND: C-116 / KEPTQA-11. No request was created; the row went to unknown
@@ -410,13 +414,131 @@ Notes:
       `41f722ee-a012-4040-8dc3-6d1939e2fe52`, `923ab37b-a816-42ff-b499-71b888d78bf2`, `6b5a95c8-c5be-43c0-b908-8a0a93d7508b`, 08:47:54Z to
       08:47:58Z); 10 of 10 read-only product resolvers answer (successful calls write no log line, so they have no invocation ids); 0
       `qa_fault` or `qa_marker_diag` events in the logs since the deploy, 0 hits for the fault-build identifiers in `src/` and `static/`,
-      and the tripwire test passes (3 of 3). NOT VERIFIED directly (assertion A7 of the L5 evidence file): "the arm record is gone". The record is a row in the `settings` table;
+      and the tripwire test passes (3 of 3). On 2026-12-20 NOT VERIFIED directly (assertion A7 of the L5 evidence file): "the arm record is gone". The record is a row in the `settings` table;
       the clean build has no code that can read it, and a read-only diagnostic build would need a deploy, which was not approved. Indirect
       evidence: 5 `qa_fault.armed` and 5 `qa_fault.taken` in the logs, matching one to one by point and commitment, and the hook logs
-      `taken` only after its DELETE affected a row; the last arm expired 2026-12-20T07:46:39Z. Whether that is enough is the owner's decision.
+      `taken` only after its DELETE affected a row; the last arm expired 2026-12-20T07:46:39Z. **Superseded 2026-12-21: A7 is now verified
+      directly, see "D5, A7 and the restore" below.**
       The version label 2.18.0 comes from the deploy log (the CLI shows only the deploy time), and the deployed bundle was not downloaded
       or inspected.
-  - **Clean build restored and verified.** The working tree was rebuilt (`npm run build:ui`) and deployed as **2.18.0** (07:50:46Z to
+  - **D5, A7 and the restore (2026-12-21, development only, Jira Outgoing Mail DISABLED at every check, never toggled).** Evidence:
+    `kept-qa\evidence\j3-final\` (`J3-FINAL-RESULT.txt`, `A7-RESULT.txt`, `SHA256SUMS.txt`).
+    - **D5 index-lag experiment (ADR 0023 live L1, and the app-identity part of L0): PASS.** A temporary Editor-only diagnostic
+      (`qa-probes.ts`, kept outside the repository, never committed) was deployed to development only as **2.19.0** (07:51:46Z to 07:52:54Z; deploy-relevant tree SHA-256
+      `30142a4d…0d2b`, 192 files; it differs from the clean tree only by that new file and a 2-line registration in `resolver.ts`; manifest and
+      `static/` byte-identical; no scope change; `forge lint` clean). Preconditions were checked immediately before the first probe
+      (07:53:27Z): Outgoing Mail DISABLED, reporter = the QA alias customer's mapped QA portal contact, development installation. Ten
+      probe requests `KEPTJSMQA-15` to `KEPTJSMQA-24` (summary `KEPT QA index-lag probe (test only) [KEPT-PROBE-<12 hex>-C1]`, 20 s apart,
+      all HTTP 201, exactly 10 POSTs, 10 distinct markers; reporter, creator (the Forge app) and project were read back for each). The
+      app identity's JQL found **10 of 10 on the first poll**; lag (server time) min 1155 ms, median 1233 ms, p95 = max 1360 ms (n = 10,
+      nearest rank), 0 missed within 300 s. The old `searchTerm` lookup run as the app returned HTTP 200 with 0 values for 10 of 10, 1 to 3 s after
+      the app's JQL had already seen them: it is blind to app-raised requests (measured once, not re-tested later). Acceptance counters
+      (8, 2, 3, 2, 0, 0) and the C-112 audit count (13) were identical before and after; KEPTJSMQA went 14 to 24, KEPTQA stayed at 14.
+      Limits: the 2 s and 10 s poll cadence was never exercised because every probe was visible on the first poll, so lag is only bounded by
+      first-poll latency; n = 10, one site, one time of day, low load. The 5-minute throttle and 15-minute wait constants were not
+      changed. Not checked: portal visibility of a probe to a customer session; the mailbox itself (no email rests on Outgoing Mail being
+      DISABLED). Retry, claim and audit behaviour do not apply to probes (they bypass the acceptance table). The 10 probe requests are
+      kept (ADR D5); the settings row `_qa_probe_batch` (markers, keys, timestamps; no personal data) remains and is inert in the clean build.
+    - **A7 (the arm record is gone): PASS, verified directly.** Read through the Atlassian Developer Console (SQL, Manage, Schema
+      details, Schema viewer, table `settings`, "Table data" tab, Environment filter Development; read-only, Download not used; no
+      resolver, build or deploy added). An explicit `ORDER BY setting_key ASC` (applied twice) lists `_qa_probe_batch` first; `_qa_fault`
+      shares the prefix `_qa_` and sorts before it under any collation, so it is absent. A sort by `updated_at` changed the order (the
+      control). The view includes the D5 write of 2026-12-21T07:57:08Z, newer than the last arm. Limits: the viewer shows 10 rows and
+      hides TEXT columns, so the conclusion is the sorted key check, not a row count.
+    - **Migrations v014 to v018: now evidenced directly (was runner evidence only).** The console's Schema details for the development
+      installation lists 18 successful migration events (identifiers 1 to 8, 30001 to 30006, 60001 to 60004): 13 on 2026-12-17 and 5 on
+      2026-12-19T20:07:04Z to 20:07:15Z. The live `acceptance` table has `claim_token` CHAR(36), `claim_expires_at` DATETIME(3),
+      `attempt_count` INT NOT NULL DEFAULT 0 and `request_marker` CHAR(12) with Key UNI (the unique index of v018). The console shows
+      identifiers, not names, so the mapping of the five events to v014 to v018 rests on count, timestamp and this schema.
+    - **Clean restore: deployed to development only as 2.20.0** (07:57:37Z to 07:58:42Z; deployed 07:58:37.992Z) from the unchanged repository
+      tree; deploy-relevant SHA-256 `6d3d8e5b…afcc`, 191 files, identical to the clean 2.18.0; `forge lint` clean; installation Up-to-date;
+      the console also shows "2.20.0 (latest)". Staging and production unchanged (2026-12-16T17:11:38Z). After the restore `armQaFault`, `qaProbeCreate`,
+      `qaProbePoll`, `qaFaultStatus` and `qaRows` each answer "Resolver has no definition"; 10 of 10 read-only product resolvers answer; the
+      Forge log window after the restore holds only those 5 probes. Source scan of `src/`, `static/`, `manifest.yml`, `package.json`: 0 hits
+      for the temporary identifiers; tripwire test 3 of 3. `npm run verify`: exit 0 (118 files, 2195 tests passed, 0 failed, 0 skipped);
+      `npm run test:coverage`: exit 0.
+  - **ADR L3 SQL-failure point (`AFTER_SEND_RECORD_FAILS`, ADR row R4): PASS, one live run (2026-12-21, development only, Jira Outgoing
+    Mail DISABLED at every check, never toggled).** Evidence: `kept-qa\evidence\j3-final\` (`L3-RESULT.txt`,
+    `l3-sql-failure-equivalence.txt`, `SHA256SUMS.txt`).
+    - **Why a new run was needed.** The earlier `AFTER_SEND_BEFORE_RECORD` run (C-117, KEPTJSMQA-13) is ADR row R5: the hook hung until the
+      platform killed the invocation ("Function timed out. Limit of 25.00 seconds"), so no SQL error was raised, the owner did not stay
+      alive and the application's `catch` path never ran (no `acceptance.record_failed` line). R4 (the result `UPDATE` fails, the owner
+      stays alive) had no live evidence.
+    - **Temporary artifact (kept outside the repository, never committed).** Deployed to development only as **2.21.0** (CLI 08:54:31Z to
+      08:55:37Z; Console deployments row 08:54:59Z): deploy-relevant tree SHA-256 `4623f4be…faaa`, 192 files. It differs from the clean tree
+      (`6d3d8e5b…afcc`, 191 files, HEAD `631df53`) only by the new `src/functions/qa-record-fail.ts` and a few lines in `deps.ts` and
+      `resolver.ts`; `manifest.yml`, `package.json`, `package-lock.json` and `static/` byte-identical, no scope change, `forge lint` clean.
+      Before the deploy: 19 new tests green, 15 of 15 mutants killed, `tsc` and `eslint` clean on the touched files. The hook replaces only
+      `recordCreated` with a thrown `PersistenceError` (a simulated SQL error, not a real Forge SQL failure), is one-shot, development-only,
+      and bound to one new QA commitment. The Forge deployment id is not shown by the CLI or the console list, so the deploy is identified
+      by version, time and hash.
+    - **The run.** One new QA commitment, **C-120 / KEPTQA-15**, armed 08:57:31Z, one activation 08:57:45Z. Log sequence (UTC):
+      `qa_fault.taken` 08:57:48.700, `qa_fault.record_failed_injected` (requestKey `KEPTJSMQA-25`) .701, `acceptance.record_failed`
+      phase `POST_DISPATCH` .702, `worker.commitment_failed` `DEPENDENCY_FAILED` .703. The audit event `ACCEPTANCE_REQUESTED` (method CREATED, marker
+      `5359DF3CCD2D`) was written first (audit-first), then the result `UPDATE` was made to fail. The row stayed `REQUEST_DISPATCHED`
+      ("Being raised" 1). A platform redelivery at 08:58:23Z inside the lease sent nothing. No further redelivery arrived after the lease
+      (about 09:03:17Z), so one Editor `reevaluateCommitment` at 09:05:03Z was the recovery trigger: `ACCEPTANCE_OUTCOME_UNKNOWN`
+      (`LEASE_EXPIRED`) 09:05:04.9Z, then the row became `REQUESTED` with the same key (read directly in the Developer Console Table data:
+      `state` REQUESTED, `jsm_request_key` KEPTJSMQA-25, `attempt_count` 1, claim columns NULL, `updated_at` 09:05:05Z). KEPTJSMQA went 24 to
+      25 (one POST); the marker returns one issue; the audit trail holds one `ACCEPTANCE_REQUESTED`, no duplicate; counters moved Waiting 8
+      to 9 and Being raised 1 to 0; the 18 earlier commitments were identical in the before and after ledger snapshots.
+    - **Restore.** Clean repository deployed to development only as **2.22.0** (CLI 09:06:43Z to 09:07:54Z; console row 09:07:16Z; console
+      schema page "2.22.0 (latest)"), same hash `6d3d8e5b…afcc`. `armQaFault` and the four other temporary functions answer "Resolver has no
+      definition"; 10 of 10 read-only product resolvers answer; 0 `qa_fault` log events after the restore; 0 source hits for the temporary
+      identifiers; tripwire 3 of 3; `_qa_fault` absent from `settings` (sorted key view); Outgoing Mail DISABLED at 09:08Z and 09:17Z.
+      `npm run verify` exit 0 (118 files, 2195 tests); `npm run test:coverage` exit 0. Staging and production untouched.
+    - **Limits.** One run. The recovery was triggered by an Editor re-evaluation (no platform redelivery arrived after the lease); the
+      daily sweep or a later redelivery would take the same path but that was not observed. Adoption has no dedicated log line: it is shown
+      by the `UNKNOWN` audit event, the row and Jira, and the lookup is inferred to be the reconcile's marker JQL as the app identity
+      (the key reached the row although the original `UPDATE` never ran). The platform wrapper `TypeError` (see below) appeared once more
+      after the injected failure. The single `ACCEPTANCE_REQUESTED` event here says method CREATED because it was written before the
+      failure (audit-first) and no second event was added at adoption, whereas the R5 run (C-117) records `ADOPTED_BY_LOOKUP`.
+  - **ADR L4 `LINK` and REFUSED resolution and retry: PASS, one live run each (2026-12-21, development only, Jira Outgoing Mail DISABLED at
+    every check, never toggled).** Evidence: `kept-qa\evidence\j3-final\` (`L4-PLAN.txt`, written before the run, `L4-RESULT.txt`,
+    `SHA256SUMS.txt`). Both paths used new QA commitments and QA customers only (C-121 / KEPTQA-16 and C-122 / KEPTQA-17). The ledger
+    snapshots before and after differ only by those two commitments (19 before, 21 after); C-114, C-116 and C-118 are identical.
+    - **REFUSED resolution and retry (clean build 2.22.0, no deploy, no fault hook).** The preflight only checks that the JSM settings are
+      present and well formed, so JSM decides. The admin gave C-121's customer a format-valid, non-existent contact (a fabricated id, not a
+      real person). One activation (09:38:06.8Z): JSM answered HTTP 400. Log `acceptance.dispatch_refused`; audit `ACCEPTANCE_REQUEST_FAILED`
+      (`HTTP_400`, `POST_DISPATCH`, marker `7CE77D8765B2`) at 09:38:09.620Z; the product showed the refusal and the retry action; "Needs an
+      Editor" went 0 to 1; KEPTJSMQA stayed at 25 and the marker matched no request. Nothing was sent again in the next 6 minutes (one refusal
+      log line, audit unchanged). On that row the Editor functions refused as designed: `LINK` and `RAISE_NEW` (CONFLICT "not waiting for a
+      decision"), and a retry with a short or missing reason (VALIDATION_FAILED). The admin then mapped the known-valid QA contact and the
+      Editor's `retryRefusedAcceptance` (09:45:17.5Z) wrote `ACCEPTANCE_RECONCILED` (`RETRY`, code `HTTP_400`); one normal claim then created
+      **KEPTJSMQA-26** (`ACCEPTANCE_REQUESTED`, attempt 2, new marker `990FF6D07E29`, 09:45:23.283Z). KEPTJSMQA went 25 to 26, "Needs an
+      Editor" back to 0.
+    - **Editor `LINK` (every Editor action on the clean build 2.24.0; a temporary build only to prepare the row).** On the clean build a
+      row can be `UNKNOWN` with an existing request only after a send followed by a crash or a failed record, so the ADR's own D4 hook
+      `AFTER_SEND_RECORD_FAILS` (the L3 artifact, deploy-relevant SHA-256 `4623f4be…faaa`, 192 files, re-verified before the deploy; it differs
+      from the clean tree only by `qa-record-fail.ts`, `deps.ts` and `resolver.ts`) was deployed to development only as **2.23.0** (CLI
+      09:48:03Z to 09:49:12Z) and the clean tree as **2.24.0** (CLI 09:50:30Z to 09:51:39Z, hash `6d3d8e5b…afcc`), so the temporary build
+      lived about 2.5 minutes. C-122: armed 09:49:41.7Z, one activation 09:49:49.9Z, one POST created **KEPTJSMQA-27** (marker
+      `BE20E3C4D72A`, 09:49:53.7Z); the injected record failure left the row `REQUEST_DISPATCHED` (audit-first `ACCEPTANCE_REQUESTED`,
+      method CREATED, 09:49:54.297Z). To keep the automatic lookup from adopting the request (as it did for C-117), the admin remapped that QA
+      customer's contact to a different fabricated id just after the POST, so the lookup's reporter check fails. After the lease, one
+      Editor re-evaluation (09:56:26Z) wrote `ACCEPTANCE_OUTCOME_UNKNOWN` (`LEASE_EXPIRED`, 09:56:28.175Z) and the row stayed unknown ("Needs an
+      Editor" 0 to 1; the product's next step asks for a search of the marker and a link). Eleven refusals on the unknown row, each as designed with no
+      state change: `LINK` with the wrong mapped contact, a malformed key, a short reason, a key that does not exist, and the keys of other
+      rows' requests (KEPTJSMQA-26 and -25); `RAISE_NEW` with a short reason, with the acknowledgement as the string "true" and missing,
+      after 1 min 40 s ("wait at least 15 minutes"), and after 15 min 28 s ("A request that carries this marker exists. Link it instead of
+      raising a new one.", no create). With the valid contact restored, the Editor's `LINK` of KEPTJSMQA-27 (10:13:15.0Z) answered `LINKED`,
+      the audit holds `ACCEPTANCE_RECONCILED` (`LINK`) at 10:13:17.383Z, the commitment shows "Awaiting response" ("Needs an Editor" back
+      to 0), and KEPTJSMQA stayed at 27 (no further POST).
+    - **Module isolation, live (read-only, bogus id).** The portal module and the Jira issue panel got FORBIDDEN for `resolveUnknownAcceptance`
+      (`LINK`, `RAISE_NEW`) and `retryRefusedAcceptance`; the Global page reached the handler (NOT_FOUND).
+    - **Restore and checks.** Clean 2.24.0 is live: the five temporary functions answer "Resolver has no definition", 10 of 10 read-only
+      product resolvers answer, 0 `qa_fault` log events after the restore, source scan 0 hits, tripwire test 3 of 3, `_qa_fault` absent
+      from `settings` (Developer Console, sorted key view), installation Up-to-date, Outgoing Mail DISABLED at 10:14Z. `npm run verify`
+      exit 0 (118 files, 2195 tests); `npm run test:coverage` exit 0. Staging and production untouched.
+    - **Limits.** One run of each path. The `LINK` row was prepared with the ADR's D4 hook and an admin contact remap, which is
+      instrumentation and not a product path; the Editor actions and every refusal ran on the clean build. The audit trail shows method
+      CREATED for KEPTJSMQA-27 (the hook run wrote the audit-first event and the recorder's event id is deterministic per attempt, so no
+      second event was added), so the method `CREATED` does not by itself prove the `LINK`; the `LINK` is evidenced by the `ACCEPTANCE_RECONCILED`
+      event, the state transition and the unchanged count. The two new acceptance rows (C-121 and C-122) were not read directly from the database (the Console table viewer shows 10 rows in ascending order only and the new
+      rows rank beyond them, also by state and by commitment id); their state comes from the product's state view, the audit trail and the
+      counters. A genuine Viewer on the Global page was not tested (Viewer login BLOCKED). The two new QA customers stay mapped to the
+      known-valid QA contact. The platform wrapper `TypeError` appeared once more after the injected failure.
+  - **Clean build restored and verified (2026-12-20).** The working tree was rebuilt (`npm run build:ui`) and deployed as **2.18.0** (07:50:46Z to
     07:51:57Z; deployed 07:51:53Z); deploy-relevant tree SHA-256 `6d3d8e5b…afcc`. It is the working tree including the classifier fix.
     `forge lint` at deploy: "No issues found." Staging and production unchanged; installation Up-to-date.
     `npm run verify` after the restore: exit 0, 118 files, 2195 tests (includes the tripwire
@@ -441,12 +563,23 @@ Notes:
     - L2 demonstrated one request in one observed concurrency run. It does not prove exactly-once delivery in general. The race was also
       never reproduced live before the fix (2.13.0), so L2 is not a before-and-after comparison; and the success path logs no claim line,
       so which worker won is inferred.
-    - v018 (`uq_acceptance_marker`) enforcement was observed functionally, through MARKER_COLLISION. It was not confirmed by independent
-      database introspection; no such path exists (the migrations are evidenced by the runner only).
-    - **D5 index-lag probes: NOT RUN.** D5 is separate from L1 and needs its own approval (Outgoing Mail re-verified DISABLED first).
-    - **L5 is not fully closed:** one assertion, the arm-record row, is NOT VERIFIED directly (see the L5 result above). J3 stays IN
-      PROGRESS until the owner decides about that assertion and about D5; ADR 0023 lists L0 to L5 as the live sign-off set, and its own L1
-      is the D5 index-lag experiment.
+    - v018 (`uq_acceptance_marker`) enforcement was observed functionally, through MARKER_COLLISION, and (2026-12-21) the unique key on
+      `request_marker` is now also visible in the Developer Console schema viewer. The console shows migration identifiers, not names.
+    - D5 index-lag probes: RUN and PASS on 2026-12-21 (see "D5, A7 and the restore"). L5 is closed (8 of 8 assertions).
+    - **ADR L3 SQL-failure crash point: CLOSED 2026-12-21** (see "ADR L3 SQL-failure point" above). The ADR was inconsistent about it (row
+      N9 said "live with the D4 hook at three points"; D4 and L3 name four: `BEFORE_FENCE`, `AFTER_FENCE_BEFORE_SEND`,
+      `AFTER_SEND_BEFORE_RECORD` and `AFTER_SEND_RECORD_FAILS`). Row N9 was corrected to "four points" in the documentation commit
+      `docs: mark J3 development verification complete`; no ADR requirement, decision or test semantics changed.
+    - **ADR live row L4: CLOSED 2026-12-21** (see "ADR L4 `LINK` and REFUSED resolution and retry" above). ADR 0023 says J3 "is not complete
+      until the live development verification (L0 to L5) has passed", and its live row L4 reads "`UNKNOWN` and `REFUSED` resolution as an
+      Editor, `LINK`, `RAISE_NEW` and retry". The `UNKNOWN` resolution by `RAISE_NEW` ran live earlier (C-116, KEPTJSMQA-14); on 2026-12-21 a
+      successful Editor `LINK` (C-122, KEPTJSMQA-27) and a REFUSED resolution and retry (C-121, KEPTJSMQA-26) ran live, each once. With L0 to
+      L3 and L5 already passed, every row of the ADR 0023 live table has passed on the development site, so J3 is marked COMPLETE there.
+      The ADR's stale status line ("implementation in progress"; "not complete until the live development verification has passed") and
+      its N9 row ("three points") were corrected in the documentation commit `docs: mark J3 development verification complete`: the status
+      now reads "Development implementation and live verification COMPLETE (L0-L5 PASS). Staging and Production have not been verified."
+      The ADR's technical requirements, historical decisions and test semantics were not changed. This sign-off does not cover staging or
+      production (nothing was deployed there), Viewer-role QA (BLOCKED), or the two operational items below.
     - **C-118 recurring retry behaviour is an outstanding operational issue.** C-118's customer has no mapped contact, so every delivery
       of its event fails before dispatch and is retried by the platform (about every 15 minutes, no attempt cap in Kept's recompute). The
       retention window ends about 2026-12-20T21:22Z (an inference), and the daily sweep (about 20:07Z) re-claims every open unmapped row.
@@ -464,7 +597,9 @@ Notes:
       configuration failure such as `NOT_CONFIGURED_CUSTOMER_CONTACT` as terminal for that event instead of RETRY, since it cannot succeed
       until someone maps the contact. The documented four-retry cap is for Atlassian product-event triggers; Kept's queue consumer is bound
       by the async-events retention window instead (C-118 had 43 failed delivery audit events by 2026-12-20T07:11Z).
-    - The J3 changes and these documentation edits are uncommitted in the working tree; nothing was pushed.
+    - The J3 code and the records up to 2026-12-20 are committed and pushed (`b759456`, `631df53`). The 2026-12-21 documentation records
+      (D5, A7, the restores, the L3 SQL-failure run and the L4 run) are in the local documentation commit
+      `docs: mark J3 development verification complete`, which has not been pushed.
 - **Issue panel and slip simulation**: re-verified live on 2.12.0 (2026-12-19): the panel loads on KEPTQA-5 and KEPTQA-1, and "Simulate +14 days" on KEPTQA-1 shows "SIMULATION — NOT SAVED", delivery Feb 20, 2027 to Mar 6, 2027, "No commitment gets worse".
 - **Waive and renegotiate** (live, through the real resolver on QA probe commitments C-110 and C-111, not through the forms): waive without a reason is refused (`VALIDATION_FAILED`), with a reason it succeeds (WAIVED); renegotiate with a new date and reason succeeds and the commitment stays ACTIVE. The Ledger view, Risk Queue, Proof Pack, CSV export and detail view also answered `ok` in the same run.
 - **Keyboard shortcuts** (live, Editor, Light): `j` `k` `Enter` `/` `r` `n` `g l` `g r` `g p` `g d` `?` `Esc` behave as documented;
@@ -536,11 +671,15 @@ Notes:
   J3, Discovery, CSV, a Viewer, or any write action, and it does not claim J3 is complete (its closing card says acceptance requests are
   still being verified). The narration has not been reviewed by ear; the only objective check is an offline
   speech recognizer that matched 375 of 409 reference words (92 %). Dead loading time was cut in three scenes.
-- **Release readiness, 2026-12-20: open items (a summary, not a sign-off).** J3 is IN PROGRESS, NOT COMPLETE. L0 to L4 and MARKER_COLLISION
-  PASS (each as one observed run); L5 7 of 8 PASS with assertion A7 (the arm record) NOT VERIFIED directly; D5 index-lag probes NOT RUN
-  and separate from L1. Viewer QA BLOCKED. Paging shortcuts NOT TESTABLE. Discovery reject, dismiss and reopen, the waive and
+- **Release readiness, 2026-12-21: open items (a summary, not a sign-off).** J3 is COMPLETE on the development site: every row of the ADR 0023 live
+  table (L0 to L5) PASSED, each as one observed run, and nothing was deployed to staging or production. L0 to L4 (as run) and MARKER_COLLISION
+  PASS; L5 8 of 8 PASS (A7, the arm record, verified directly on 2026-12-21) and re-checked after the last restore (2.24.0); D5 index-lag
+  probes PASS (10 of 10 visible on the first poll); the ADR L3 SQL-failure crash point (`AFTER_SEND_RECORD_FAILS`) PASS (one run,
+  2026-12-21); the ADR live row L4 (Editor `LINK`, REFUSED resolution and retry) PASS (2026-12-21). ADR 0023's status line and its row N9 were
+  corrected in the documentation commit (development only; staging and production not verified).
+  Viewer QA BLOCKED. Paging shortcuts NOT TESTABLE. Discovery reject, dismiss and reopen, the waive and
   renegotiate forms and saving a link NOT TESTED. Operational, not product defects: C-118's recurring retries (its customer has no
   mapped contact; waiving or mapping is the owner's decision and has not been done), the Forge wrapper `TypeError` whose cause is
   unproven (the `retryData: {}` change is a production code change that has not been made), and the other QA customers that have no
   mapped JSM contact, which were deliberately left unmapped. No independent database introspection path exists. Staging and
-  production were not touched. Nothing in this section has been committed or pushed.
+  production were not touched. The documentation is committed locally (not pushed); no deployment came with it.
