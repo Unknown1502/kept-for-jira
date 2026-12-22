@@ -367,9 +367,13 @@ Further rules, each enforced in code and tests:
 - **ARR is Editor-only.** It is absent from Viewer responses, from the Proof Pack for every role
   ([ADR 0017](docs/adr/0017-proof-pack.md)), from the customer panel, from the Jira entity property and from logs.
 - **Customer responses are an allow-list**, not a filtered copy of internal data.
-- **No secrets or sensitive data in logs**: the logger drops ARR, emails, notes, titles and tokens.
+- **No secrets or sensitive data in logs**: the logger drops ARR, emails, notes, titles, tokens and Atlassian
+  account IDs.
 - **No egress.** The manifest declares no external permissions; a manifest contract test enforces it.
-- The audit trail is append-only. See the [security and privacy](docs/SECURITY_AND_PRIVACY.md) and
+- **Personal-data reporting.** Stored Atlassian account IDs are reported to Atlassian once per 7-day cycle, and
+  a closed account's ID is replaced everywhere by `system:erased-account`
+  ([ADR 0024](docs/adr/0024-personal-data-reporting-and-account-erasure.md)).
+- The audit trail is append-only, except for that closed-account placeholder. See the [security and privacy](docs/SECURITY_AND_PRIVACY.md) and
   [threat model](docs/THREAT_MODEL.md) documents.
 
 ### Customer data isolation
@@ -542,6 +546,10 @@ thrown only after the migration has been re-enqueued, so it never blocks schema 
 There is no production runtime dependency beyond the Forge SDKs and React.
 
 ## Installation and development setup
+
+**Trying Kept on your own Jira site?** Follow the [installation guide](docs/INSTALLATION_GUIDE.md). The
+[Privacy Policy](docs/privacy-policy.md) and [Terms of Service](docs/terms-of-service.md) apply to the installed app.
+The rest of this section is for developers building Kept from source.
 
 **Prerequisites.** Node 22.12 or newer runs tests, lint and typecheck. The Forge CLI needs Node `^22.23.4`,
 `^24.22.1` or `>=26.12.1`; `npm run check:runtime` tells you what you have. Node 24 LTS is recommended. You
@@ -721,7 +729,8 @@ schedule.
 
 ## Demo and hackathon submission
 
-This repository is Kept's submission to the Atlassian Codegeist 2026 hackathon.
+This repository is Kept's submission to the Atlassian Codegeist 2026 hackathon. Judges: see the
+[installation guide](docs/INSTALLATION_GUIDE.md).
 
 **The pitch in brief.**
 

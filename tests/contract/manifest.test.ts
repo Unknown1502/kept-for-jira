@@ -102,6 +102,16 @@ describe('manifest.yml contract', () => {
     expect(manifest.modules.scheduledTrigger.length).toBeLessThanOrEqual(5);
   });
 
+  it('reports personal data from its own daily schedule, with room to scan and erase (ADR 0024)', () => {
+    const schedule = manifest.modules.scheduledTrigger.find(
+      (t) => t.function === 'personal-data-report',
+    );
+    expect(schedule?.interval).toBe('day');
+    const fn = manifest.modules.function.find((f) => f.key === 'personal-data-report');
+    expect(fn?.handler).toBe('functions/scheduled/personal-data-report.personalDataReport');
+    expect(fn?.timeoutSeconds).toBe(300);
+  });
+
   it('serves the ledger as a Custom UI global page backed by the resolver function', () => {
     const page = manifest.modules['jira:globalPage']?.[0];
     // Custom UI: no `render: native`, and the resource is a built folder (not a source file).
@@ -142,13 +152,14 @@ describe('manifest.yml contract', () => {
       expect(called.has(name) || name === 'getIssueContext', `${name} is used`).toBe(true);
   });
 
-  it('requests exactly the scopes the adapters use (Jira work/user and JSM request read/write)', () => {
+  it('requests exactly the scopes the adapters use (Jira work/user, JSM request read/write, personal-data reporting)', () => {
     expect(manifest.permissions?.scopes).toEqual([
       'read:jira-user',
       'read:jira-work',
       'write:jira-work',
       'read:servicedesk-request',
       'write:servicedesk-request',
+      'report:personal-data',
     ]);
     expect(
       manifest.permissions?.scopes?.some((scope) => /^(delete|manage|admin):/.test(scope)),
@@ -320,8 +331,11 @@ describe('manifest.yml contract', () => {
     expect(pkg.dependencies['@forge/events']).toMatch(/^3\./);
   });
 
-  it('there is still exactly one scheduled trigger (the daily sweep carries every repair)', () => {
-    expect(manifest.modules.scheduledTrigger).toHaveLength(1);
+  it('has exactly two scheduled triggers: the daily sweep (every repair) and the personal-data report (ADR 0024)', () => {
+    expect(manifest.modules.scheduledTrigger.map((t) => t.function)).toEqual([
+      'daily-reconciliation',
+      'personal-data-report',
+    ]);
   });
 
   it('the daily trigger runs the sweep (which also repairs the audit outbox)', () => {

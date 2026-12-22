@@ -683,3 +683,47 @@ Notes:
   unproven (the `retryData: {}` change is a production code change that has not been made), and the other QA customers that have no
   mapped JSM contact, which were deliberately left unmapped. No independent database introspection path exists. Staging and
   production were not touched. The documentation is committed locally (not pushed); no deployment came with it.
+
+## Personal-data reporting and closed-account erasure (ADR 0024), 2026-12-22
+
+Built test-first (the new suites failed before the code existed) and verified on the development site only. Production, staging
+and Distribution were not touched.
+
+- **Code.** Scope `report:personal-data`; daily scheduled function `personal-data-report` (300 s); migration
+  `v019_create_account_reference` (registry of stored account IDs, with `stored_since` and `last_reported_at`); a scan of every
+  column and JSON payload that can hold an account ID (backfill); `privacy.reportPersonalData` about once per 7 days per account (6-hour margin);
+  `closed` erases the ID everywhere with the tombstone `system:erased-account` and removes the registry entry; `updated` restarts
+  `stored_since`; a failed report marks nothing, so the next run retries. Account IDs were removed from log lines (logger
+  redaction keys `account`, `actor`, `owner`; the Editor-check log no longer carries the ID).
+- **Local checks.** `npm run verify` exit 0 (122 files, 2254 tests); `npm run test:coverage` exit 0; `forge lint` 0 errors,
+  0 warnings, 1 approval `MAJOR_VERSION_RULE` (new scope, new major version).
+- **Development, live.** 3.0.0 deployed and the installation upgraded with the new scope; v019 applied 2026-12-22T14:15:33Z.
+  Atlassian's active and closed test accounts were imported as owners of two Draft commitments (C-123, C-124). First run:
+  7 registered, 7 reported, 1 closed, 3 updated, 0 failures. The closed test account was erased (C-124 owner became the tombstone,
+  `row_version` 1 to 2, registry entry removed); the active test account was kept; the three `updated` accounts had
+  `stored_since` restarted. Later runs reported 0 (the 7-day cadence holds). The first run also registered the bare `system`
+  automation actor; that was fixed test-first (3.1.0) and the next run dropped it. Final build with the daily schedule (3.2.0, later 3.4.0 after the contact fix);
+  installation "Up-to-date". 28 runs in 3 hours, all `report_done`, no `report_failed` or `erase_failed`. C-124's detail view
+  shows "Erased account". Record: QA evidence `pd-final/PD-RESULT.txt` (outside the repository).
+- **Limits.** Atlassian has no designated test account for `updated`; that path was seen live on real development accounts and is
+  unit-tested. Report failure, erase failure and retry were unit-tested, not forced live. An ID typed into free text is not
+  rewritten (ADR 0024).
+- **Pre-release audits (2026-12-22).** Two independent fresh-context audits (data and erasure; reporting, jobs and logs) each
+  returned one high-severity finding, the same one: the `contact:<uuid>` values of a Settings change in audit history were not
+  registered, reported or erased. Fixed test-first, together with a 6-hour margin on the 7-day cycle (a daily trigger that fires
+  slightly early could otherwise stretch it to 8 days). A focused re-audit of the fix found 0 critical and 0 high; its medium
+  finding (JSON-looking free text such as a customer's note was opened by the scan, so a note could plant account IDs) was fixed
+  test-first the same way: only the outbox fields `beforeJson` and `afterJson` are read as JSON-in-a-string, one level deep. That
+  last change was verified by tests and the live run below, not by a further independent audit. Not fixed, recorded in
+  ADR 0024: one failing report batch fails the run; `LIMIT/OFFSET` scan cost on a very large audit history; account IDs typed
+  into free text are not scanned.
+- **Live validation of the fix, development 3.3.0 (temporary build with a 5-minute trigger and a throwaway probe, not
+  committed; clean 3.4.0 with the daily trigger restored afterwards).** The closed test account was mapped as the portal
+  contact of my own test customer and re-mapped to the active test account through Settings, so it survived only in a
+  `SETTINGS_CHANGED` audit row. Run 2026-12-22T17:24:46Z: registered 3 new accounts (that one and two QA placeholder contacts
+  from earlier QA), reported 3, Atlassian answered `closed` for 1, erase failures 0; afterwards no `audit_event` or `settings`
+  row held the test account, the registry (read in the Developer Console) no longer listed it, and the 17:29:45Z run reported
+  nothing and did not re-register the tombstone. The probe ran the real erase on TiDB with synthetic IDs: plain JSON in
+  `audit_event` and JSON inside a JSON string (the Settings outbox) were both rewritten, a longer ID sharing a prefix was left
+  alone, the outbox stayed valid JSON and the probe rows were removed. Run twice, same result. My test commitment C-123 is now
+  Active and its customer's portal contact is the active test account (test data only).

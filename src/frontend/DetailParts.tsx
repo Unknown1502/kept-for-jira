@@ -7,6 +7,7 @@ import type {
   EvidenceRow,
   TimelineEntry,
 } from '../application/presentation/commitment-view';
+import { isErasedAccount } from '../domain/privacy/personal-data';
 import { DimensionChips } from './DimensionChips';
 import {
   actorLine,
@@ -69,7 +70,7 @@ function RailCard({ title, children }: { title: string; children: ReactNode }): 
 export function OwnerName({ accountId }: { accountId: string }): ReactNode {
   const [name, setName] = useState<string | null>(null);
   useEffect(() => {
-    if (accountId.length === 0) return;
+    if (accountId.length === 0 || isErasedAccount(accountId)) return;
     let live = true;
     void requestJira(`/rest/api/3/user?accountId=${encodeURIComponent(accountId)}`)
       .then(async (r) => {
@@ -85,6 +86,8 @@ export function OwnerName({ accountId }: { accountId: string }): ReactNode {
     };
   }, [accountId]);
   if (accountId.length === 0) return <span className="muted">Not in source</span>;
+  // ADR 0024: the account was closed and its ID erased; an Editor can assign a new owner.
+  if (isErasedAccount(accountId)) return <span className="muted">Erased account</span>;
   return <span>{name ?? 'Assigned owner'}</span>;
 }
 

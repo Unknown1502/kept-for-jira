@@ -231,4 +231,17 @@ export const MIGRATIONS: readonly MigrationDefinition[] = [
     statement:
       'CREATE UNIQUE INDEX IF NOT EXISTS uq_acceptance_marker ON acceptance (request_marker)',
   },
+  {
+    // ADR 0024: every Atlassian account ID Kept stores, its age (oldest row time, or the last refresh
+    // after an `updated` answer) and when it was last reported. Additive; nothing reads it but the
+    // personal-data report job, so older builds are unaffected.
+    name: 'v019_create_account_reference',
+    statement: `CREATE TABLE IF NOT EXISTS account_reference (
+  account_id VARCHAR(128) NOT NULL,
+  stored_since DATETIME(3) NOT NULL,
+  last_reported_at DATETIME(3) NULL,
+  PRIMARY KEY (account_id),
+  INDEX idx_account_reference_reported (last_reported_at)
+)`,
+  },
 ];

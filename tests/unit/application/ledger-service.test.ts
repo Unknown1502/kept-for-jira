@@ -89,7 +89,11 @@ describe('authorization and ARR redaction (security boundary)', () => {
     expect(r.ok).toBe(false);
     const list = await listCommitments(world.deps, EDITOR, {});
     expect(list.ok && 'arr' in (list.value.items[0] ?? {})).toBe(false);
-    expect(world.logs.some((l) => l.event === 'authz.editor_check_failed')).toBe(true);
+    const logged = world.logs.find((l) => l.event === 'authz.editor_check_failed');
+    expect(logged).toBeDefined();
+    // ADR 0024: the failing account is not written to the log.
+    expect(Object.keys(logged?.fields ?? {})).not.toContain('accountId');
+    expect(JSON.stringify(logged)).not.toContain(EDITOR.accountId);
   });
 
   it('never logs ARR or free text', async () => {

@@ -25,7 +25,10 @@ and no new table; shipped migrations v001-v007 are unchanged.
 - Writes: `commitment` INSERT is a plain `INSERT` (a duplicate id is an error, never silent). `UPDATE` is
   compare-and-set on `row_version` and `pending_audit IS NULL`. `audit_event`, `evaluation`, `commitment_link`,
   `acceptance` and `notification_dedupe` inserts are `INSERT IGNORE` on their primary/unique keys, so replays are no-ops.
-- `audit_event` has no UPDATE or DELETE path anywhere in the code (append-only).
+- `audit_event` has no DELETE path, and its only UPDATE replaces a closed Atlassian account's ID with
+  `system:erased-account` ([ADR 0024](adr/0024-personal-data-reporting-and-account-erasure.md)); otherwise it
+  is append-only. `account_reference` (v019) lists the account IDs Kept stores, for Atlassian's
+  personal-data reporting.
 - Ordering is deterministic: every list ends with `id ASC`; risk sort uses an explicit severity `CASE`
   (BREACHED, AT_RISK, UNKNOWN, UNPLANNED, WATCH, ON_TRACK, DELIVERED). History returns the most recent N events, oldest first.
 - Settings are an upsert (`ON DUPLICATE KEY UPDATE`). Keys in use: `editor_group`, `time_zone` (IANA, default

@@ -186,6 +186,8 @@ describe('createLogger', () => {
       ownerEmail: 'a@b.c',
       title: 'Secret',
       token: 't',
+      accountId: '5be24ad8b1653240376955d2',
+      ownerAccountId: '5be24ba3f91c106033269289',
       code: 'E',
     });
     const line = String(spy.mock.calls[0]?.[0]);
@@ -196,5 +198,7 @@ describe('createLogger', () => {
       code: 'E',
     });
     expect(line).not.toContain('24000000');
+    // Account ids are personal data (ADR 0024): never logged, whatever the key is called.
+    expect(line).not.toContain('5be24');
   });
 });

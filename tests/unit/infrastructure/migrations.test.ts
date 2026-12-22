@@ -17,6 +17,7 @@ const EXPECTED_TABLES = [
   'settings',
   'event_inbox',
   'issue_property_sync',
+  'account_reference',
 ];
 
 /** SHA-256 of every migration shipped before Stage 4. A shipped migration is never edited. */
@@ -76,7 +77,8 @@ describe('migration definitions (static DDL contract)', () => {
   });
 
   it('adds exactly the approved J3 schema, in order, with the exact statements (ADR 0023)', () => {
-    const j3 = MIGRATIONS.slice(MIGRATIONS.findIndex((m) => m.name.startsWith('v014_')));
+    const start = MIGRATIONS.findIndex((m) => m.name.startsWith('v014_'));
+    const j3 = MIGRATIONS.slice(start, start + 5);
     expect(j3).toEqual([
       {
         name: 'v014_add_acceptance_claim_token',
@@ -100,6 +102,22 @@ describe('migration definitions (static DDL contract)', () => {
         name: 'v018_unique_acceptance_request_marker',
         statement:
           'CREATE UNIQUE INDEX IF NOT EXISTS uq_acceptance_marker ON acceptance (request_marker)',
+      },
+    ]);
+  });
+
+  it('adds exactly the personal-data registry after J3, as the last migration (ADR 0024)', () => {
+    const start = MIGRATIONS.findIndex((m) => m.name.startsWith('v019_'));
+    expect(MIGRATIONS.slice(start)).toEqual([
+      {
+        name: 'v019_create_account_reference',
+        statement: `CREATE TABLE IF NOT EXISTS account_reference (
+  account_id VARCHAR(128) NOT NULL,
+  stored_since DATETIME(3) NOT NULL,
+  last_reported_at DATETIME(3) NULL,
+  PRIMARY KEY (account_id),
+  INDEX idx_account_reference_reported (last_reported_at)
+)`,
       },
     ]);
   });
@@ -192,7 +210,7 @@ class FakeRunner implements MigrationRunnerLike {
 describe('runMigrations', () => {
   const fast = { sleep: () => Promise.resolve() };
 
-  it('a failing v018 leaves v014 to v017 applied, keeps failing loudly, and a later run applies only v018 (fail-closed dispatch)', async () => {
+  it('a failing v018 leaves v014 to v017 applied, keeps failing loudly, and a later run applies v018 and what follows it (fail-closed dispatch)', async () => {
     /** Applies migrations in order and stops at the first one that throws, like the platform runner. */
     class OrderedRunner implements MigrationRunnerLike {
       readonly queued = new Map<string, string>();
@@ -234,7 +252,10 @@ describe('runMigrations', () => {
     ]);
     expect(runner.applied).not.toContain('v018_unique_acceptance_request_marker');
     runner.broken = null;
-    expect(await runMigrations(runner, fast)).toEqual(['v018_unique_acceptance_request_marker']);
+    expect(await runMigrations(runner, fast)).toEqual([
+      'v018_unique_acceptance_request_marker',
+      'v019_create_account_reference',
+    ]);
     expect(await runMigrations(runner, fast)).toEqual([]);
   });
 

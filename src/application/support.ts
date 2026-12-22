@@ -23,7 +23,8 @@ export async function isEditor(deps: Deps, caller: Caller): Promise<boolean> {
   try {
     return await deps.authorizer.isEditor(caller.accountId);
   } catch {
-    deps.logger.error('authz.editor_check_failed', { accountId: caller.accountId });
+    // No account ID in the log (ADR 0024): the event alone is the signal.
+    deps.logger.error('authz.editor_check_failed', {});
     return false;
   }
 }

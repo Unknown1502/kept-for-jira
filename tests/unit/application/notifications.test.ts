@@ -8,6 +8,7 @@ import {
   repairNotifications,
 } from '../../../src/application/notifications';
 import { recomputeCommitment } from '../../../src/application/recompute';
+import { ERASED_ACCOUNT_ID } from '../../../src/domain/privacy/personal-data';
 import { createJiraOwnerNotifier } from '../../../src/infrastructure/jira/jira-notifier';
 import { dateOnly, issue, unavailableIssue } from '../../helpers/builders';
 import { FakeGateway } from '../../helpers/fake-jira-gateway';
@@ -392,6 +393,11 @@ describe('Jira comment adapter (reconciliation, ADF, no ARR)', () => {
       reason: 'NO_TARGET',
     });
     expect(await notifier(g).notifyOwner({ ...n, ownerAccountId: 'x"}</script>' })).toEqual({
+      delivered: false,
+      reason: 'INVALID_OWNER',
+    });
+    // ADR 0024: an owner whose account was erased is never @mentioned.
+    expect(await notifier(g).notifyOwner({ ...n, ownerAccountId: ERASED_ACCOUNT_ID })).toEqual({
       delivered: false,
       reason: 'INVALID_OWNER',
     });

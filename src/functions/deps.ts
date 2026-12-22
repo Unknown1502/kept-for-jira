@@ -40,9 +40,12 @@ import type { Deps, LogFields, Logger } from '../application/ports';
 import { isValidTimeZone, parseInstant, toDateOnlyInZone } from '../domain/shared/dates';
 import type { DateOnly, IsoInstant } from '../domain/shared/dates';
 
-/** Keys that must never reach a log line, whatever a caller passes. Defence in depth. */
+/**
+ * Keys that must never reach a log line, whatever a caller passes. Defence in depth. Account IDs are
+ * personal data (ADR 0024): any key naming an account, actor or owner is dropped.
+ */
 const SENSITIVE_KEY =
-  /arr|amount|email|note|text|title|description|token|secret|consequence|source/i;
+  /arr|amount|email|note|text|title|description|token|secret|consequence|source|account|actor|owner/i;
 
 function redact(fields: LogFields): LogFields {
   return Object.fromEntries(Object.entries(fields).filter(([key]) => !SENSITIVE_KEY.test(key)));

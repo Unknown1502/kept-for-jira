@@ -105,6 +105,10 @@ modules:
     - key: daily-reconciliation-trigger
       function: daily-reconciliation
       interval: day
+    # Atlassian personal-data reporting (ADR 0024): each account is reported once per 7-day cycle.
+    - key: personal-data-report-trigger
+      function: personal-data-report
+      interval: day
   function:
     - key: kept-resolver
       handler: functions/resolver.handler
@@ -115,6 +119,9 @@ modules:
       handler: functions/triggers/lifecycle-trigger.enqueueMigration
     - key: daily-reconciliation
       handler: functions/scheduled/daily-reconciliation.dailyReconciliation
+    - key: personal-data-report
+      handler: functions/scheduled/personal-data-report.personalDataReport
+      timeoutSeconds: 300
     - key: recompute-run
       handler: functions/consumers/recompute-consumer.handler
       timeoutSeconds: 300
@@ -149,6 +156,8 @@ permissions:
     - read:servicedesk-request
     # Jira Service Management: raise the delivery-confirmation request for the mapped portal customer.
     - write:servicedesk-request
+    # Report the Atlassian account IDs Kept stores, and learn which were closed (ADR 0024).
+    - report:personal-data
 app:
   runtime:
     name: nodejs24.x

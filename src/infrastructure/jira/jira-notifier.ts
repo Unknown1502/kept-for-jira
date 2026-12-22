@@ -1,4 +1,5 @@
 import type { Logger, OwnerNotification, OwnerNotifier } from '../../application/ports';
+import { isErasedAccount } from '../../domain/privacy/personal-data';
 import { asRecord, withRetry } from './jira-gateway';
 import type { JiraGateway, Sleep } from './jira-gateway';
 
@@ -102,7 +103,10 @@ export function createJiraOwnerNotifier(options: {
   return {
     async notifyOwner(n) {
       if (n.issueKey === null) return { delivered: false, reason: 'NO_TARGET' };
-      if (!ACCOUNT_RE.test(n.ownerAccountId)) return { delivered: false, reason: 'INVALID_OWNER' };
+      // An erased owner (ADR 0024) is never @mentioned: there is no one to notify.
+      if (!ACCOUNT_RE.test(n.ownerAccountId) || isErasedAccount(n.ownerAccountId)) {
+        return { delivered: false, reason: 'INVALID_OWNER' };
+      }
 
       const existing = await findExisting(n.issueKey, n.notificationKey);
       if (existing !== null) {
